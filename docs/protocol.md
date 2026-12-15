@@ -49,12 +49,6 @@ TDX 与 THS 各自使用 300 ms 首尾合并窗口：第一个代码立即进入
 请求代码时才进入 `confirmed`。`/v1/state` 的 `lastCommand` 与命令查询结果包含
 阶段、时间戳、错误信息和可用的 Win32 错误码；后续读取成功不会抹除命令失败。
 
-THS 命令还包含可选的投递证据：`profileId`、`windowClass`、`windowTitle`、
-`preCommandCode`、`observedCode`、`processId`、`attemptCount`、`messageDurationMs` 和
-`recoveryAttempted`。这些字段不包含远程地址或任意进程内存。同步消息返回但三秒内
-读回仍等于派发前代码时，Agent 仅在进程、窗口类名和标题保持一致的情况下执行一次
-恢复投递；恢复不会延长原十秒确认期限。
-
 ### 状态与活跃度
 
 状态包含兼容字段 `active`、`lastActivityAt`，以及新增的 `activityState`、

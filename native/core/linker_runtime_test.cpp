@@ -266,45 +266,6 @@ void TestCommandReadbackConfirmation() {
          runtime.Snapshot().lastCommand->state == "confirmed");
   runtime.Stop();
 }
-
-void TestThsNoOpRecoveryIsBounded() {
-  auto config = onclaw_tdx_ths::DefaultRuntimeConfig();
-  config.pollMs = 5;
-  config.burstWindowMs = 5;
-  config.commandConfirmMs = 200;
-  config.recoveryDispatchMs = 30;
-  const auto executable = ExecutableName();
-  const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-  const auto address = reinterpret_cast<std::uintptr_t>(pollingCode);
-  config.ths = {"ths", {executable}, executable, "invalid-pattern",
-                {static_cast<std::uint32_t>(address - base)}, true};
-  config.tdx.processes = {"__onclaw_missing_tdx__.exe"};
-  int attempts = 0;
-  config.commandObserver = [&](const std::string& target,
-                               const std::string& code) {
-    if (target == "ths" && ++attempts == 2)
-      std::memcpy(pollingCode, code.c_str(), 6);
-  };
-
-  std::memcpy(pollingCode, "600300\0", 7);
-  onclaw_tdx_ths::Runtime runtime(config);
-  assert(runtime.Init(true).ok);
-  assert(WaitUntil([&] { return runtime.Snapshot().ths.available; }, 300ms));
-  assert(runtime.Queue("ths", "600301", "client-recovery", "request-1")
-             .accepted);
-  assert(WaitUntil(
-      [&] {
-        const auto status =
-            runtime.CommandState("client-recovery", "request-1");
-        return status && status->state == "confirmed";
-      },
-      400ms));
-  const auto status = runtime.CommandState("client-recovery", "request-1");
-  assert(status && status->attemptCount == 2);
-  assert(status->recoveryAttempted);
-  assert(attempts == 2);
-  runtime.Stop();
-}
 }  // namespace
 
 int main() {
@@ -313,6 +274,5 @@ int main() {
   TestActivityLifecycle();
   TestWarmStopsPollingAndWakeRefreshes();
   TestCommandReadbackConfirmation();
-  TestThsNoOpRecoveryIsBounded();
   return 0;
 }

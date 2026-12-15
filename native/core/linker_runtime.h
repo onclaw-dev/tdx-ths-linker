@@ -41,7 +41,6 @@ struct RuntimeConfig {
   std::uint32_t scanRetryMaxMs = 60000;
   std::uint32_t readFailureThreshold = 3;
   std::uint32_t commandConfirmMs = 10000;
-  std::uint32_t recoveryDispatchMs = 3000;
   std::uint32_t dedupeCapacity = 256;
   std::function<void(const std::string&, const std::string&)> commandObserver;
   EndpointConfig ths;
@@ -60,15 +59,6 @@ struct CommandStatus {
   std::uint64_t dispatchedAt = 0;
   std::uint64_t completedAt = 0;
   std::uint32_t win32Error = 0;
-  std::string profileId;
-  std::string windowClass;
-  std::string windowTitle;
-  std::string preCommandCode;
-  std::string observedCode;
-  std::uint32_t processId = 0;
-  std::uint32_t attemptCount = 0;
-  std::uint64_t messageDurationMs = 0;
-  bool recoveryAttempted = false;
 };
 
 struct EndpointState {
@@ -195,8 +185,7 @@ class Runtime {
                        const EndpointConfig& config,
                        const EndpointState& state);
   bool ExecuteThs(std::uint32_t timeoutMs, const std::string& code,
-                  CommandStatus* status, std::string* error,
-                  std::uint32_t* win32Error);
+                  std::string* error, std::uint32_t* win32Error);
   bool ExecuteTdx(const std::string& code, std::string* error,
                   std::uint32_t* win32Error);
   void* FindMainWindow(std::uint32_t pid);

@@ -58,15 +58,6 @@ def _command_status(value: Dict[str, Any]) -> CommandStatus:
         dispatched_at=int(value.get("dispatchedAt", 0)),
         completed_at=int(value.get("completedAt", 0)),
         win32_error=int(value.get("win32Error", 0)),
-        profile_id=value.get("profileId", ""),
-        window_class=value.get("windowClass", ""),
-        window_title=value.get("windowTitle", ""),
-        pre_command_code=value.get("preCommandCode", ""),
-        observed_code=value.get("observedCode", ""),
-        process_id=int(value.get("processId", 0)),
-        attempt_count=int(value.get("attemptCount", 0)),
-        message_duration_ms=int(value.get("messageDurationMs", 0)),
-        recovery_attempted=bool(value.get("recoveryAttempted", False)),
     )
 
 

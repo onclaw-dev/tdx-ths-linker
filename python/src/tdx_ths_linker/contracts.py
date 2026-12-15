@@ -70,12 +70,3 @@ class CommandStatus:
     dispatched_at: int
     completed_at: int
     win32_error: int
-    profile_id: str = ""
-    window_class: str = ""
-    window_title: str = ""
-    pre_command_code: str = ""
-    observed_code: str = ""
-    process_id: int = 0
-    attempt_count: int = 0
-    message_duration_ms: int = 0
-    recovery_attempted: bool = False

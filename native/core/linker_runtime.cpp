@@ -34,18 +34,6 @@ bool SixDigits(const std::string& code) {
          });
 }
 
-std::string Utf8(const wchar_t* value) {
-  if (!value || !*value) return {};
-  const auto size = WideCharToMultiByte(CP_UTF8, 0, value, -1, nullptr, 0,
-                                        nullptr, nullptr);
-  if (size <= 1) return {};
-  std::string result(static_cast<std::size_t>(size), '\0');
-  WideCharToMultiByte(CP_UTF8, 0, value, -1, result.data(), size, nullptr,
-                      nullptr);
-  result.pop_back();
-  return result;
-}
-
 std::string Digits(const char* data, std::size_t size, bool fromEnd) {
   std::vector<std::string> matches;
   for (std::size_t at = 0; at < size;) {
@@ -451,18 +439,10 @@ void Runtime::ProcessCommands(const RuntimeConfig& config) {
     std::uint32_t win32Error = 0;
     bool dispatched = true;
     if (config.commandObserver) {
-      if (command.target == "ths") {
-        const auto endpoint = CopyEndpoint("ths");
-        status.preCommandCode = endpoint.code;
-        status.processId = endpoint.pid;
-        status.profileId = "test-observer";
-        ++status.attemptCount;
-      }
       config.commandObserver(command.target, command.code);
     } else if (command.target == "ths") {
-      status.preCommandCode = CopyEndpoint("ths").code;
-      dispatched = ExecuteThs(config.commandTimeoutMs, command.code, &status,
-                              &error, &win32Error);
+      dispatched = ExecuteThs(config.commandTimeoutMs, command.code, &error,
+                              &win32Error);
     } else {
       dispatched = ExecuteTdx(command.code, &error, &win32Error);
     }
@@ -827,7 +807,7 @@ std::string Runtime::ReadCode(void* rawProcess, std::uintptr_t base,
   const auto process = static_cast<HANDLE>(rawProcess);
   char buffer[16]{};
   SIZE_T read = 0;
-  if (endpoint.directRead) {
+  if (config.name == "tdx" && endpoint.directRead) {
     return ReadProcessMemory(
                process,
                reinterpret_cast<const void*>(base + endpoint.lastOffset),
@@ -859,16 +839,10 @@ void* Runtime::FindMainWindow(std::uint32_t pid) {
 }
 
 bool Runtime::ExecuteThs(std::uint32_t timeoutMs, const std::string& code,
-                         CommandStatus* status, std::string* error,
-                         std::uint32_t* win32Error) {
+                         std::string* error, std::uint32_t* win32Error) {
   const auto pid = FindProcess({"hexin.exe"});
   if (!pid) {
     *error = "ths process not found for command dispatch";
-    return false;
-  }
-  if (status->processId == 0) status->processId = pid;
-  if (status->processId != pid) {
-    *error = "ths process identity changed before command dispatch";
     return false;
   }
   if (deferredAllocations_.size() >= 16) {
@@ -912,25 +886,14 @@ bool Runtime::ExecuteThs(std::uint32_t timeoutMs, const std::string& code,
       CloseHandle(process);
       return false;
     }
-    wchar_t className[256]{};
-    wchar_t title[512]{};
-    GetClassNameW(window, className, 256);
-    GetWindowTextW(window, title, 512);
-    status->profileId = "ths-visible-top-level-v1";
-    status->windowClass = Utf8(className);
-    status->windowTitle = Utf8(title);
-    ++status->attemptCount;
-    const auto messageStartedAt = NowMs();
     if (!SendMessageTimeoutA(window, 1168, 0, reinterpret_cast<LPARAM>(remote),
                              SMTO_ABORTIFHUNG, timeoutMs, &ignored)) {
-      status->messageDurationMs = NowMs() - messageStartedAt;
       *win32Error = GetLastError();
       *error = "ths command message timed out; cleanup deferred";
       deferredAllocations_.push_back(
           {process, remote, Clock::now() + Ms(30000)});
       return false;
     }
-    status->messageDurationMs = NowMs() - messageStartedAt;
     VirtualFreeEx(process, remote, 0, MEM_RELEASE);
   }
   CloseHandle(process);
@@ -1027,7 +990,6 @@ void Runtime::CompleteConfirmations(TimePoint now,
   for (auto at = pendingConfirmations_.begin();
        at != pendingConfirmations_.end();) {
     const auto endpoint = CopyEndpoint(at->target);
-    at->observedCode = endpoint.code;
     if (endpoint.available && endpoint.code == at->code) {
       at->state = "confirmed";
       at->completedAt = NowMs();
@@ -1035,49 +997,6 @@ void Runtime::CompleteConfirmations(TimePoint now,
       StoreCommandStatus(*at);
       at = pendingConfirmations_.erase(at);
       continue;
-    }
-    const auto elapsed = at->dispatchedAt == 0 ? 0 : NowMs() - at->dispatchedAt;
-    const auto recoveryAfter = config.recoveryDispatchMs == 0
-                                   ? 3000
-                                   : config.recoveryDispatchMs;
-    if (at->target == "ths" && at->attemptCount == 1 &&
-        elapsed >= recoveryAfter &&
-        endpoint.available && endpoint.pid == at->processId &&
-        endpoint.code == at->preCommandCode) {
-      const auto recoveryWindow = static_cast<HWND>(FindMainWindow(endpoint.pid));
-      wchar_t recoveryClass[256]{};
-      wchar_t recoveryTitle[512]{};
-      if (!config.commandObserver && (!recoveryWindow ||
-          GetClassNameW(recoveryWindow, recoveryClass, 256) <= 0 ||
-          GetWindowTextW(recoveryWindow, recoveryTitle, 512) <= 0 ||
-          Utf8(recoveryClass) != at->windowClass ||
-          Utf8(recoveryTitle) != at->windowTitle)) {
-        ++at;
-        continue;
-      }
-      at->recoveryAttempted = true;
-      std::string error;
-      std::uint32_t win32Error = 0;
-      bool recovered = true;
-      if (config.commandObserver) {
-        ++at->attemptCount;
-        config.commandObserver(at->target, at->code);
-      } else {
-        recovered = ExecuteThs(config.commandTimeoutMs, at->code, &*at, &error,
-                               &win32Error);
-      }
-      if (!recovered) {
-        at->state = "failed";
-        at->errorStage = "recovery_dispatch";
-        at->completedAt = NowMs();
-        at->message = error;
-        at->win32Error = win32Error;
-        StoreCommandStatus(*at);
-        at = pendingConfirmations_.erase(at);
-        continue;
-      }
-      at->message = "recovery command dispatched; awaiting readback";
-      StoreCommandStatus(*at);
     }
     const auto timeout = config.commandConfirmMs == 0 ? 10000
                                                        : config.commandConfirmMs;
