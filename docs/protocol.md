@@ -19,7 +19,7 @@ Agent 校验完整 Origin，并将其加入当前 Agent 进程的写入授权集
 | 方法 | 路径 | 访问要求 | 用途 |
 | --- | --- | --- | --- |
 | `GET` | `/v1/health` | 无 | 查询协议、Agent 版本和当前 Origin 的写授权 |
-| `GET` | `/v1/state` | 无 | 唤醒 runtime 并读取最新状态快照 |
+| `GET` | `/v1/state` | 无 | 读取 runtime 的最新状态快照 |
 | `GET` | `/v1/command-status?clientId=...&requestId=...` | 无 | 查询指定命令的派发与读回确认结果 |
 | `POST` | `/v1/initialize` | 无 | 幂等初始化 runtime |
 | `POST` | `/v1/set-code` | Origin-less 本机调用，或已授权浏览器 Origin | 提交六位股票代码 |
@@ -37,10 +37,10 @@ Agent 校验完整 Origin，并将其加入当前 Agent 进程的写入授权集
 
 `clientId` 和 `requestId` 只用于归属、幂等和调度，不是认证凭据。相同 `(clientId, requestId)` 的重复请求不会重复执行。
 
-TDX 与 THS 各自使用 300 ms 首尾合并窗口：第一个代码立即进入执行槽，窗口内只保留最后一个不同代码，中间代码不执行。响应状态包括：
+TDX 与 THS 各自使用 300 ms 最终值合并窗口：第一个请求打开窗口但不立即调用原生设置，窗口内始终只保留最新 generation；窗口到期后只派发一次最终代码，被替换的请求进入 `superseded`。响应状态包括：
 
-- `accepted`：首个命令已进入立即槽；
-- `coalesced`：请求已成为当前窗口的最新尾值；
+- `accepted`：首个请求已打开合并窗口，等待窗口到期；
+- `coalesced`：请求已替换当前窗口的待派发最终值；
 - `duplicate`：相同调用方和请求标识已经接收过。
 
 上述状态只描述入队，不表示桌面软件已经切换。Agent 另行跟踪 `queued`、
@@ -51,16 +51,16 @@ TDX 与 THS 各自使用 300 ms 首尾合并窗口：第一个代码立即进入
 
 ### 状态与活跃度
 
-状态包含兼容字段 `active`、`lastActivityAt`，以及新增的 `activityState`、
-`stateGeneration`、`stale`、`refreshedAt`。初始化、读取状态、有效写入和待处理命令
-属于业务活动；`/v1/health` 和无效请求不会续期。业务活动停止后 runtime 先进入
-`warm` 并停止全部目标读取，满 5 分钟进入 `cool` 并关闭进程句柄，满 10 分钟进入
-`cold` 并清空进程解析缓存。下一次状态读取或合法写入会自动唤醒。
+状态包含兼容字段 `active`、`lastActivityAt`、`activityState`、`stateGeneration`、
+`stale`、`refreshedAt`。`active=true` 或 `activityState=hot` 表示至少一个目标按
+300 ms 高频读取；`activityState=warm` 表示 Agent 已初始化并按 10 s 周期持续低频
+读取。低频轮询永不因活跃期限结束而停止。状态读取、`/v1/health` 和无效请求不会
+续期；目标代码变化、从不可读恢复以及消费非空待设置代码会重置对应目标的活跃期限。
 
-状态唤醒最多等待 500 ms 获取新的 `stateGeneration`；未能及时刷新时仍可返回快照，
-但必须标记 `stale=true`。`lastScanAt` 只在实际解析偏移时更新。单次读取失败只把端点
-标记为暂时退化；连续三次或约一秒失败后才清除偏移。整体 `ready` 要求 TDX/THS
-两端均可靠，单端可用为 `degraded`，两端均不可用为 `unavailable`。
+`lastScanAt` 只在开始实际地址解析时更新。缓存地址读取失败会立即重试一次；再次失败
+后验证 PID 与进程创建时间，同一进程重新解析地址，进程变化则重新发现。完整解析失败
+按 4–60 s 退避，不会随 300 ms 轮询反复全扫描。整体 `ready` 要求 TDX/THS 两端均
+可靠，单端可用为 `degraded`，两端均不可用为 `unavailable`。
 
 ## 安全约束
 

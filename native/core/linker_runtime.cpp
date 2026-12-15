@@ -15,8 +15,6 @@ namespace {
 using Clock = std::chrono::steady_clock;
 using Ms = std::chrono::milliseconds;
 
-std::uint64_t NowMs() { return GetTickCount64(); }
-
 std::vector<std::string> Split(const std::string& value, char delimiter) {
   std::vector<std::string> result;
   std::stringstream stream(value);
@@ -158,14 +156,21 @@ InitResult Runtime::Init(bool licenseAccepted) {
     commandOrder_.clear();
     commandHistory_.clear();
     pendingConfirmations_.clear();
-    activeUntil_ = {};
-    lastBusinessActivity_ = {};
   }
+  ResetSessions();
+  const auto initializedAt = SteadyNow();
+  const auto lease = Ms(config_.hotLeaseMs == 0 ? 10000 : config_.hotLeaseMs);
+  thsSession_.nextReadAt = initializedAt;
+  tdxSession_.nextReadAt = initializedAt;
+  thsSession_.activeUntil = initializedAt + lease;
+  tdxSession_.activeUntil = initializedAt + lease;
   {
     std::lock_guard lock(mutex_);
     state_ = RuntimeState{};
     state_.licenseState = licenseAccepted ? "accepted" : "unaccepted";
     state_.initialized = licenseAccepted;
+    state_.active = licenseAccepted;
+    state_.lastActivityAt = licenseAccepted ? TickNow() : 0;
     state_.runtimeHealth = licenseAccepted ? "initializing" : "unavailable";
     state_.activityState = licenseAccepted ? "hot" : "cold";
     state_.stale = true;
@@ -177,7 +182,6 @@ InitResult Runtime::Init(bool licenseAccepted) {
   }
   if (licenseAccepted) {
     Start();
-    TouchActivity();
   }
   return {licenseAccepted,
           licenseAccepted ? "accepted" : "unaccepted",
@@ -192,9 +196,8 @@ RuntimeState Runtime::State() {
   {
     std::lock_guard lock(mutex_);
     generation = state_.stateGeneration;
-    needsRefresh = state_.stale || state_.activityState != "hot";
+    needsRefresh = state_.stale;
   }
-  TouchActivity();
   if (needsRefresh) {
     std::unique_lock lock(mutex_);
     stateCondition_.wait_for(
@@ -253,72 +256,51 @@ CommandResult Runtime::Queue(const std::string& target,
       recentRequestOrder_.pop_front();
     }
 
-    const auto now = Clock::now();
+    const auto now = SteadyNow();
     auto& lane = Lane(target);
     PromoteDueLocked(&lane, now);
-    Command command{target, code, clientId, requestId};
+    const auto commandGeneration = ++lane.generation;
+    Command command{target, code, clientId, requestId, commandGeneration};
     CommandStatus commandStatus{target, code, clientId, requestId, "queued"};
-    commandStatus.queuedAt = NowMs();
+    commandStatus.queuedAt = TickNow();
     StoreCommandStatus(commandStatus);
-    if (!lane.windowActive && !lane.ready) {
-      lane.ready = command;
-      lane.leadingCode = code;
+    if (!lane.windowActive) {
+      lane.trailing = command;
+      lane.executionState = "pending";
       lane.deadline =
           now + Ms(config_.burstWindowMs == 0 ? 300 : config_.burstWindowMs);
       lane.windowActive = true;
       status = "accepted";
     } else {
-      if (!lane.windowActive) {
-        lane.leadingCode = lane.ready ? lane.ready->code : code;
-        lane.deadline =
-            now + Ms(config_.burstWindowMs == 0 ? 300 : config_.burstWindowMs);
-        lane.windowActive = true;
-      }
       if (lane.trailing) {
         const auto oldKey = CommandKey(lane.trailing->clientId,
                                        lane.trailing->requestId);
         auto old = commandHistory_.find(oldKey);
         if (old != commandHistory_.end()) {
           old->second.state = "superseded";
-          old->second.completedAt = NowMs();
+          old->second.completedAt = TickNow();
           old->second.message = "command superseded by a newer coalesced value";
           StoreCommandStatus(old->second);
         }
       }
-      if (code == lane.leadingCode) {
-        lane.trailing.reset();
-        commandStatus.state = "superseded";
-        commandStatus.completedAt = NowMs();
-        commandStatus.message = "equivalent leading command already queued";
-        StoreCommandStatus(commandStatus);
-      } else {
-        lane.trailing = command;
-      }
+      lane.trailing = command;
+      lane.executionState = "pending";
       status = "coalesced";
     }
   }
-  TouchActivity();
   condition_.notify_all();
   return {true, true, status, target, code, clientId, requestId,
           status == "accepted" ? "command queued" : "latest command retained"};
 }
 
-void Runtime::TouchActivity() {
-  RuntimeConfig config;
+void Runtime::ActivateTarget(const std::string& target, TimePoint now) {
+  auto& session = Session(target);
+  session.activeUntil =
+      now + Ms(config_.hotLeaseMs == 0 ? 10000 : config_.hotLeaseMs);
+  session.nextReadAt = now;
   {
     std::lock_guard lock(mutex_);
-    if (!state_.initialized) return;
-    config = config_;
-    state_.active = true;
-    state_.activityState = "hot";
-    state_.lastActivityAt = NowMs();
-    if (state_.runtimeHealth == "idle") state_.runtimeHealth = "initializing";
-  }
-  {
-    std::lock_guard lock(queueMutex_);
-    lastBusinessActivity_ = Clock::now();
-    activeUntil_ = lastBusinessActivity_ +
-                   Ms(config.hotLeaseMs == 0 ? 10000 : config.hotLeaseMs);
+    state_.lastActivityAt = TickNow();
   }
   condition_.notify_all();
 }
@@ -329,14 +311,15 @@ Runtime::CommandLane& Runtime::Lane(const std::string& target) {
 
 void Runtime::PromoteDueLocked(CommandLane* lane, TimePoint now) {
   if (!lane->windowActive || now < lane->deadline) return;
-  if (!lane->ready && lane->trailing) {
+  if (lane->ready) return;
+  if (lane->trailing) {
     lane->ready = std::move(lane->trailing);
     lane->trailing.reset();
-    lane->windowActive = false;
-    lane->leadingCode.clear();
-  } else if (!lane->trailing) {
-    lane->windowActive = false;
-    lane->leadingCode.clear();
+    lane->executionState = "pending";
+  }
+  lane->windowActive = false;
+  if (!lane->ready && lane->executingGeneration == 0) {
+    lane->executionState = "empty";
   }
 }
 
@@ -345,6 +328,21 @@ void Runtime::Start() {
   if (running_.compare_exchange_strong(expected, true)) {
     worker_ = std::thread([this] { Loop(); });
   }
+}
+
+Runtime::TimePoint Runtime::SteadyNow() const {
+  return config_.steadyNow ? config_.steadyNow() : Clock::now();
+}
+
+std::uint64_t Runtime::TickNow() const {
+  return config_.tickNow ? config_.tickNow() : GetTickCount64();
+}
+
+std::uint64_t Runtime::ProcessIdentity(const std::string& target,
+                                       void* rawProcess) const {
+  const auto actual = ProcessCreationTime(static_cast<HANDLE>(rawProcess));
+  return config_.processIdentity ? config_.processIdentity(target, actual)
+                                 : actual;
 }
 
 void Runtime::Stop() {
@@ -364,49 +362,48 @@ void Runtime::Loop() {
       std::lock_guard lock(mutex_);
       config = config_;
     }
-    bool pending = false;
-    const auto now = Clock::now();
-    {
-      std::lock_guard lock(queueMutex_);
-      PromoteDueLocked(&thsCommands_, now);
-      PromoteDueLocked(&tdxCommands_, now);
-      pending = thsCommands_.ready || tdxCommands_.ready ||
-                !pendingConfirmations_.empty();
-    }
-    UpdateLifecycle(now, config, pending);
-    CleanupDeferredAllocations(now);
-    bool hot = false;
-    {
-      std::lock_guard lock(mutex_);
-      hot = state_.activityState == "hot";
-    }
-    if (!hot) {
-      std::unique_lock lock(queueMutex_);
-      condition_.wait_for(lock, Ms(100));
-      continue;
-    }
+    const auto now = SteadyNow();
     ProcessCommands(config);
-    Poll(config, config.ths);
-    Poll(config, config.tdx);
-    CompleteConfirmations(Clock::now(), config);
+    CleanupDeferredAllocations(now);
+    bool refreshed = false;
+    if (now >= thsSession_.nextReadAt) {
+      Poll(config, config.ths);
+      refreshed = true;
+    }
+    if (now >= tdxSession_.nextReadAt) {
+      Poll(config, config.tdx);
+      refreshed = true;
+    }
+    CompleteConfirmations(SteadyNow(), config);
     RecomputeHealth();
-    {
+    UpdateActivity(SteadyNow());
+    if (refreshed) {
       std::lock_guard lock(mutex_);
       state_.stale = false;
-      state_.refreshedAt = NowMs();
+      state_.refreshedAt = TickNow();
       ++state_.stateGeneration;
+      stateCondition_.notify_all();
     }
-    stateCondition_.notify_all();
+
+    auto deadline = SteadyNow() +
+                    Ms(config.idlePollMs == 0 ? 10000 : config.idlePollMs);
+    deadline = (std::min)(deadline, thsSession_.nextReadAt);
+    deadline = (std::min)(deadline, tdxSession_.nextReadAt);
+    for (const auto& allocation : deferredAllocations_)
+      deadline = (std::min)(deadline, allocation.releaseAt);
     std::unique_lock lock(queueMutex_);
-    auto wait = Ms(config.pollMs == 0 ? 350 : config.pollMs);
-    const auto waitNow = Clock::now();
+    const auto waitNow = SteadyNow();
+    PromoteDueLocked(&thsCommands_, waitNow);
+    PromoteDueLocked(&tdxCommands_, waitNow);
     for (const auto* lane : {&thsCommands_, &tdxCommands_}) {
-      if (lane->windowActive && lane->deadline > waitNow) {
-        wait = (std::min)(wait,
-                          std::chrono::duration_cast<Ms>(lane->deadline - waitNow));
-      }
+      if (lane->ready) deadline = waitNow;
+      if (lane->windowActive) deadline = (std::min)(deadline, lane->deadline);
     }
-    condition_.wait_for(lock, wait);
+    if (!pendingConfirmations_.empty())
+      deadline = (std::min)(deadline, waitNow + Ms(config.pollMs == 0
+                                                       ? 300
+                                                       : config.pollMs));
+    condition_.wait_until(lock, deadline);
   }
 }
 
@@ -414,22 +411,27 @@ void Runtime::ProcessCommands(const RuntimeConfig& config) {
   std::deque<Command> pending;
   {
     std::lock_guard lock(queueMutex_);
-    const auto now = Clock::now();
+    const auto now = SteadyNow();
     PromoteDueLocked(&thsCommands_, now);
     PromoteDueLocked(&tdxCommands_, now);
     if (thsCommands_.ready) {
       pending.push_back(std::move(*thsCommands_.ready));
       thsCommands_.ready.reset();
+      thsCommands_.executingGeneration = pending.back().generation;
+      thsCommands_.executionState = "executing";
     }
     if (tdxCommands_.ready) {
       pending.push_back(std::move(*tdxCommands_.ready));
       tdxCommands_.ready.reset();
+      tdxCommands_.executingGeneration = pending.back().generation;
+      tdxCommands_.executionState = "executing";
     }
   }
   for (const auto& command : pending) {
+    ActivateTarget(command.target, SteadyNow());
     CommandStatus status{command.target, command.code, command.clientId,
                          command.requestId, "dispatching"};
-    status.queuedAt = NowMs();
+    status.queuedAt = TickNow();
     {
       std::lock_guard lock(queueMutex_);
       const auto found = commandHistory_.find(CommandKey(command.clientId, command.requestId));
@@ -438,7 +440,9 @@ void Runtime::ProcessCommands(const RuntimeConfig& config) {
     std::string error;
     std::uint32_t win32Error = 0;
     bool dispatched = true;
-    if (config.commandObserver) {
+    if (config.commandExecutor) {
+      dispatched = config.commandExecutor(command.target, command.code, &error);
+    } else if (config.commandObserver) {
       config.commandObserver(command.target, command.code);
     } else if (command.target == "ths") {
       dispatched = ExecuteThs(config.commandTimeoutMs, command.code, &error,
@@ -446,7 +450,7 @@ void Runtime::ProcessCommands(const RuntimeConfig& config) {
     } else {
       dispatched = ExecuteTdx(command.code, &error, &win32Error);
     }
-    status.dispatchedAt = NowMs();
+    status.dispatchedAt = TickNow();
     if (dispatched) {
       status.state = "dispatched";
       status.message = "command dispatched; awaiting readback";
@@ -458,9 +462,19 @@ void Runtime::ProcessCommands(const RuntimeConfig& config) {
       status.errorStage = "dispatch";
       status.message = error;
       status.win32Error = win32Error;
-      status.completedAt = NowMs();
+      status.completedAt = TickNow();
       std::lock_guard lock(queueMutex_);
       StoreCommandStatus(status);
+    }
+    {
+      std::lock_guard lock(queueMutex_);
+      auto& lane = Lane(command.target);
+      if (lane.executingGeneration == command.generation)
+        lane.executingGeneration = 0;
+      lane.executionState =
+          lane.generation == command.generation && !lane.ready && !lane.trailing
+              ? "empty"
+              : "pending";
     }
   }
 }
@@ -469,9 +483,15 @@ Runtime::EndpointSession& Runtime::Session(const std::string& target) {
   return target == "ths" ? thsSession_ : tdxSession_;
 }
 
-void Runtime::ResetSession(EndpointSession* session) {
+void Runtime::ResetSession(EndpointSession* session, bool preserveSchedule) {
+  const auto nextReadAt = session->nextReadAt;
+  const auto activeUntil = session->activeUntil;
   CloseSessionHandle(session);
   *session = {};
+  if (preserveSchedule) {
+    session->nextReadAt = nextReadAt;
+    session->activeUntil = activeUntil;
+  }
 }
 
 void Runtime::CloseSessionHandle(EndpointSession* session) {
@@ -479,9 +499,27 @@ void Runtime::CloseSessionHandle(EndpointSession* session) {
   session->process = nullptr;
 }
 
+void Runtime::ResetWriteSession() {
+  if (thsWriteSession_.process) {
+    CloseHandle(static_cast<HANDLE>(thsWriteSession_.process));
+    if (config_.writeSessionObserver)
+      config_.writeSessionObserver("close");
+  }
+  thsWriteSession_ = {};
+}
+
+void Runtime::ResetScan(EndpointSession* session) {
+  session->scanInProgress = false;
+  session->scanPattern.clear();
+  session->scanSections.clear();
+  session->scanSectionIndex = 0;
+  session->scanOffset = 0;
+}
+
 void Runtime::ResetSessions() {
-  ResetSession(&thsSession_);
-  ResetSession(&tdxSession_);
+  ResetSession(&thsSession_, false);
+  ResetSession(&tdxSession_, false);
+  ResetWriteSession();
   while (!deferredAllocations_.empty()) {
     const auto allocation = deferredAllocations_.front();
     deferredAllocations_.pop_front();
@@ -495,26 +533,51 @@ void Runtime::ResetSessions() {
 void Runtime::Poll(const RuntimeConfig& runtime,
                    const EndpointConfig& endpointConfig) {
   auto& session = Session(endpointConfig.name);
-  const auto steadyNow = Clock::now();
+  const auto steadyNow = SteadyNow();
   const auto scanRetry = runtime.scanRetryMs == 0 ? 4000 : runtime.scanRetryMs;
+  if (runtime.pollObserver) runtime.pollObserver(endpointConfig.name);
+  const auto scheduleNext = [&] {
+    const auto now = SteadyNow();
+    if (session.scanInProgress) {
+      session.nextReadAt = now + Ms(1);
+      return;
+    }
+    const auto interval = now < session.activeUntil
+                              ? (runtime.pollMs == 0 ? 300u : runtime.pollMs)
+                              : (runtime.idlePollMs == 0 ? 10000u
+                                                         : runtime.idlePollMs);
+    session.nextReadAt = now + Ms(interval);
+    if (session.nextDiscoveryAt != TimePoint{})
+      session.nextReadAt = (std::min)(session.nextReadAt,
+                                     session.nextDiscoveryAt);
+    if (session.nextResolveAt != TimePoint{})
+      session.nextReadAt = (std::min)(session.nextReadAt,
+                                     session.nextResolveAt);
+  };
 
   if (session.process &&
       WaitForSingleObject(static_cast<HANDLE>(session.process), 0) !=
           WAIT_TIMEOUT) {
     ResetSession(&session);
+    if (endpointConfig.name == "ths") ResetWriteSession();
     SetUnavailable(endpointConfig.name, "target process exited");
   }
 
   if (!session.process) {
-    if (steadyNow < session.nextDiscoveryAt) return;
+    if (steadyNow < session.nextDiscoveryAt) {
+      scheduleNext();
+      return;
+    }
     auto pid = session.pid;
     HANDLE process = nullptr;
     if (pid) {
       process = OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_LIMITED_INFORMATION |
                                 SYNCHRONIZE,
                             FALSE, pid);
-      if (!process || (session.creationTime != 0 &&
-                       ProcessCreationTime(process) != session.creationTime)) {
+      if (!process ||
+          (session.creationTime != 0 &&
+           ProcessIdentity(endpointConfig.name, process) !=
+               session.creationTime)) {
         if (process) CloseHandle(process);
         process = nullptr;
         pid = 0;
@@ -530,6 +593,7 @@ void Runtime::Poll(const RuntimeConfig& runtime,
                                                         : runtime.discoveryRetryMaxMs);
       session.nextDiscoveryAt = steadyNow + Ms(session.discoveryDelayMs);
       SetUnavailable(endpointConfig.name, "target process not found");
+      scheduleNext();
       return;
     }
     DWORD size = 0;
@@ -540,6 +604,7 @@ void Runtime::Poll(const RuntimeConfig& runtime,
                                                    : runtime.discoveryRetryMinMs);
       SetUnavailable(endpointConfig.name, "target module not found");
       if (process) CloseHandle(process);
+      scheduleNext();
       return;
     }
     if (!process)
@@ -551,15 +616,17 @@ void Runtime::Poll(const RuntimeConfig& runtime,
                                                    ? 250
                                                    : runtime.discoveryRetryMinMs);
       SetUnavailable(endpointConfig.name, "failed to open target process");
+      scheduleNext();
       return;
     }
     const bool reused = session.pid == pid && session.creationTime != 0 &&
-                        session.creationTime == ProcessCreationTime(process);
+                         session.creationTime ==
+                             ProcessIdentity(endpointConfig.name, process);
     session.process = process;
     session.pid = pid;
     session.base = base;
     session.size = size;
-    session.creationTime = ProcessCreationTime(process);
+    session.creationTime = ProcessIdentity(endpointConfig.name, process);
     session.discoveryDelayMs = 0;
     session.nextDiscoveryAt = {};
     session.nextResolveAt = {};
@@ -569,6 +636,7 @@ void Runtime::Poll(const RuntimeConfig& runtime,
     if (!reused) {
       fresh.lastOffset = 0;
       fresh.lastScanAt = 0;
+      ResetScan(&session);
     }
     fresh.available = false;
     fresh.usingFallback = false;
@@ -579,7 +647,7 @@ void Runtime::Poll(const RuntimeConfig& runtime,
   }
 
   auto endpoint = CopyEndpoint(endpointConfig.name);
-  const auto now = NowMs();
+  const auto now = TickNow();
   if (endpoint.lastOffset && session.signatureAddress != 0 &&
       steadyNow >= session.nextSignatureAt) {
     std::vector<std::uint8_t> current(session.signatureBytes.size());
@@ -605,47 +673,79 @@ void Runtime::Poll(const RuntimeConfig& runtime,
   }
   bool attemptedResolve = false;
   if (!endpoint.lastOffset && steadyNow >= session.nextResolveAt) {
-    ResolveOffset(session.process, session.pid, session.base, session.size,
-                  runtime, endpointConfig, &endpoint);
-    attemptedResolve = true;
+    attemptedResolve = ResolveOffset(session.process, session.pid, session.base,
+                                     session.size, runtime, endpointConfig,
+                                     &endpoint);
+    if (!attemptedResolve) {
+      endpoint.health = "initializing";
+      endpoint.available = false;
+      endpoint.lastError = "target address resolution in progress";
+      StoreEndpoint(endpoint);
+      scheduleNext();
+      return;
+    }
   }
-  const auto code = endpoint.lastOffset
-                        ? ReadCode(session.process, session.base, endpointConfig,
-                                   endpoint)
-                        : "";
+  std::string code;
+  if (endpoint.lastOffset) {
+    code = ReadCode(session.process, session.base, endpointConfig, endpoint);
+    if (code.empty())
+      code = ReadCode(session.process, session.base, endpointConfig, endpoint);
+  }
   endpoint.pid = session.pid;
   endpoint.available = !code.empty();
   if (!code.empty()) {
+    const auto previous = CopyEndpoint(endpointConfig.name);
+    const bool changed = !previous.available || previous.code != code;
     endpoint.code = code;
     endpoint.health = endpoint.usingFallback ? "degraded" : "ready";
     endpoint.lastError.clear();
     endpoint.updatedAt = now;
     session.nextResolveAt = {};
     session.resolveDelayMs = 0;
-    session.readFailures = 0;
-    session.firstReadFailureAt = {};
+    if (changed) ActivateTarget(endpointConfig.name, steadyNow);
   } else {
     const bool cachedReadFailed = endpoint.lastOffset != 0;
     if (cachedReadFailed) {
-      if (session.readFailures++ == 0) session.firstReadFailureAt = steadyNow;
-      const auto failureAge = std::chrono::duration_cast<Ms>(
-          steadyNow - session.firstReadFailureAt);
-      if (session.readFailures < (runtime.readFailureThreshold == 0
-                                      ? 3
-                                      : runtime.readFailureThreshold) &&
-          failureAge < Ms(1000)) {
-        endpoint.health = "degraded";
-        endpoint.available = false;
-        endpoint.lastError = "transient stock-code read failure";
-        StoreEndpoint(endpoint);
+      const auto handle = static_cast<HANDLE>(session.process);
+      const auto creationTime =
+          handle ? ProcessIdentity(endpointConfig.name, handle) : 0;
+      const bool sameProcess =
+          handle && WaitForSingleObject(handle, 0) == WAIT_TIMEOUT &&
+          creationTime != 0 && creationTime == session.creationTime;
+      if (!sameProcess) {
+        ResetSession(&session);
+        if (endpointConfig.name == "ths") ResetWriteSession();
+        SetUnavailable(endpointConfig.name, "target process identity changed");
+        scheduleNext();
         return;
       }
+      CloseSessionHandle(&session);
+      const auto refreshed = OpenProcess(
+          PROCESS_VM_READ | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
+          FALSE, session.pid);
+      if (!refreshed ||
+          ProcessIdentity(endpointConfig.name, refreshed) !=
+              session.creationTime) {
+        if (refreshed) CloseHandle(refreshed);
+        ResetSession(&session);
+        if (endpointConfig.name == "ths") ResetWriteSession();
+        SetUnavailable(endpointConfig.name, "failed to refresh target read handle");
+        scheduleNext();
+        return;
+      }
+      session.process = refreshed;
       endpoint.lastOffset = 0;
+      endpoint.usingFallback = false;
+      session.signatureAddress = 0;
+      session.signatureBytes.clear();
+      session.signatureMask.clear();
+      ResetScan(&session);
+      session.nextResolveAt = steadyNow;
     }
     endpoint.health = "unavailable";
     if (endpoint.lastError.empty())
       endpoint.lastError = "failed to read current stock code";
-    if (attemptedResolve || cachedReadFailed) {
+    if (attemptedResolve) {
       session.resolveDelayMs = session.resolveDelayMs == 0
           ? scanRetry
           : (std::min)(session.resolveDelayMs * 2,
@@ -655,40 +755,86 @@ void Runtime::Poll(const RuntimeConfig& runtime,
     }
   }
   StoreEndpoint(endpoint);
+  scheduleNext();
 }
 
-void Runtime::ResolveOffset(void* rawProcess, std::uint32_t pid,
+bool Runtime::ResolveOffset(void* rawProcess, std::uint32_t pid,
                             std::uintptr_t base, std::uint32_t size,
                             const RuntimeConfig& runtime,
                             const EndpointConfig& config,
                             EndpointState* endpoint) {
-  endpoint->lastScanAt = NowMs();
+  auto& session = Session(config.name);
   endpoint->pid = pid;
   endpoint->directRead = config.directRead;
   const auto process = static_cast<HANDLE>(rawProcess);
-  const auto tokens = Split(config.pattern, ' ');
-  std::vector<int> pattern;
-  for (const auto& token : tokens) {
-    if (token == "?" || token == "??") {
-      pattern.push_back(-1);
-    } else {
-      char* end = nullptr;
-      const auto value = std::strtoul(token.c_str(), &end, 16);
-      if (!end || *end) {
-        pattern.clear();
-        break;
+  if (!session.scanInProgress) {
+    ResetScan(&session);
+    session.scanInProgress = true;
+    endpoint->lastScanAt = TickNow();
+    for (const auto& token : Split(config.pattern, ' ')) {
+      if (token == "?" || token == "??") {
+        session.scanPattern.push_back(-1);
+      } else {
+        char* end = nullptr;
+        const auto value = std::strtoul(token.c_str(), &end, 16);
+        if (!end || *end) {
+          session.scanPattern.clear();
+          break;
+        }
+        session.scanPattern.push_back(static_cast<int>(value));
       }
-      pattern.push_back(static_cast<int>(value));
+    }
+    std::vector<std::uint8_t> headers(16384);
+    SIZE_T headerRead = 0;
+    if (!session.scanPattern.empty() &&
+        ReadProcessMemory(process, reinterpret_cast<const void*>(base),
+                          headers.data(), headers.size(), &headerRead)) {
+      headers.resize(headerRead);
+      if (headers.size() >= sizeof(IMAGE_DOS_HEADER)) {
+        const auto* dos =
+            reinterpret_cast<const IMAGE_DOS_HEADER*>(headers.data());
+        const auto ntAt = static_cast<std::size_t>(dos->e_lfanew);
+        if (dos->e_magic == IMAGE_DOS_SIGNATURE &&
+            ntAt + sizeof(DWORD) + sizeof(IMAGE_FILE_HEADER) <= headers.size()) {
+          const auto signature =
+              *reinterpret_cast<const DWORD*>(headers.data() + ntAt);
+          const auto* file = reinterpret_cast<const IMAGE_FILE_HEADER*>(
+              headers.data() + ntAt + sizeof(DWORD));
+          const auto sectionAt = ntAt + sizeof(DWORD) +
+                                 sizeof(IMAGE_FILE_HEADER) +
+                                 file->SizeOfOptionalHeader;
+          if (signature == IMAGE_NT_SIGNATURE &&
+              sectionAt + file->NumberOfSections *
+                              sizeof(IMAGE_SECTION_HEADER) <=
+                  headers.size()) {
+            const auto* sections =
+                reinterpret_cast<const IMAGE_SECTION_HEADER*>(headers.data() +
+                                                               sectionAt);
+            for (WORD i = 0; i < file->NumberOfSections; ++i) {
+              if ((sections[i].Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0)
+                continue;
+              const auto rva = sections[i].VirtualAddress;
+              const auto available =
+                  static_cast<std::uint32_t>(size > rva ? size - rva : 0u);
+              session.scanSections.push_back(
+                  {rva, (std::min)(static_cast<std::uint32_t>(
+                                       sections[i].Misc.VirtualSize),
+                                   available)});
+            }
+          }
+        }
+      }
     }
   }
-  const auto deadline = Clock::now() +
-                        Ms(runtime.scanTimeoutMs == 0 ? 2500
-                                                      : runtime.scanTimeoutMs);
+  const auto& pattern = session.scanPattern;
+  const auto budgetDeadline =
+      Clock::now() + Ms(runtime.scanWorkBudgetMs == 0
+                            ? 25
+                            : runtime.scanWorkBudgetMs);
   const auto scanBlock = [&](std::uintptr_t blockBase,
                              const std::vector<std::uint8_t>& data) {
     for (std::size_t at = 0; !pattern.empty() &&
-                             at + pattern.size() <= data.size() &&
-                             Clock::now() < deadline; ++at) {
+                             at + pattern.size() <= data.size(); ++at) {
       bool match = true;
       for (std::size_t i = 0; i < pattern.size(); ++i) {
         if (pattern[i] >= 0 && data[at + i] != pattern[i]) {
@@ -711,14 +857,13 @@ void Runtime::ResolveOffset(void* rawProcess, std::uint32_t pid,
         if (!ReadCode(rawProcess, base, config, candidate).empty()) {
           *endpoint = candidate;
           endpoint->lastError.clear();
-          auto& session = Session(config.name);
           session.signatureAddress = blockBase + at;
           session.signatureBytes.assign(data.begin() + at,
                                         data.begin() + at + pattern.size());
           session.signatureMask.clear();
           for (const auto value : pattern)
             session.signatureMask.push_back(value >= 0);
-          session.nextSignatureAt = Clock::now() + Ms(30000);
+          session.nextSignatureAt = SteadyNow() + Ms(30000);
           return true;
         }
       }
@@ -726,58 +871,35 @@ void Runtime::ResolveOffset(void* rawProcess, std::uint32_t pid,
     return false;
   };
 
-  std::vector<std::uint8_t> headers(16384);
-  SIZE_T headerRead = 0;
-  if (!pattern.empty() &&
-      ReadProcessMemory(process, reinterpret_cast<const void*>(base),
-                        headers.data(), headers.size(), &headerRead)) {
-    headers.resize(headerRead);
-    if (headers.size() >= sizeof(IMAGE_DOS_HEADER)) {
-      const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(headers.data());
-      const auto ntAt = static_cast<std::size_t>(dos->e_lfanew);
-      if (dos->e_magic == IMAGE_DOS_SIGNATURE &&
-          ntAt + sizeof(DWORD) + sizeof(IMAGE_FILE_HEADER) <= headers.size()) {
-        const auto signature = *reinterpret_cast<const DWORD*>(headers.data() + ntAt);
-        const auto* file = reinterpret_cast<const IMAGE_FILE_HEADER*>(
-            headers.data() + ntAt + sizeof(DWORD));
-        const auto sectionAt = ntAt + sizeof(DWORD) + sizeof(IMAGE_FILE_HEADER) +
-                               file->SizeOfOptionalHeader;
-        if (signature == IMAGE_NT_SIGNATURE &&
-            sectionAt + file->NumberOfSections * sizeof(IMAGE_SECTION_HEADER) <=
-                headers.size()) {
-          const auto* sections = reinterpret_cast<const IMAGE_SECTION_HEADER*>(
-              headers.data() + sectionAt);
-          constexpr std::size_t kChunk = 1024 * 1024;
-          for (WORD i = 0; i < file->NumberOfSections && Clock::now() < deadline;
-               ++i) {
-            if ((sections[i].Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0)
-              continue;
-            const auto sectionRva = sections[i].VirtualAddress;
-            const auto virtualSize =
-                static_cast<std::uint32_t>(sections[i].Misc.VirtualSize);
-            const auto availableSize = static_cast<std::uint32_t>(
-                size > sectionRva ? size - sectionRva : 0u);
-            const auto sectionSize = (std::min)(virtualSize, availableSize);
-            for (std::size_t offset = 0; offset < sectionSize &&
-                                         Clock::now() < deadline;) {
-              const auto wanted = (std::min)(kChunk + pattern.size(),
-                                              sectionSize - offset);
-              std::vector<std::uint8_t> data(wanted);
-              SIZE_T read = 0;
-              if (ReadProcessMemory(
-                      process,
-                      reinterpret_cast<const void*>(base + sectionRva + offset),
-                      data.data(), data.size(), &read)) {
-                data.resize(read);
-                if (scanBlock(base + sectionRva + offset, data)) return;
-              }
-              offset += (std::min)(kChunk, sectionSize - offset);
-            }
-          }
-        }
+  constexpr std::size_t kChunk = 1024 * 1024;
+  while (session.scanSectionIndex < session.scanSections.size() &&
+         Clock::now() < budgetDeadline) {
+    const auto& section = session.scanSections[session.scanSectionIndex];
+    if (session.scanOffset >= section.size) {
+      ++session.scanSectionIndex;
+      session.scanOffset = 0;
+      continue;
+    }
+    const auto wanted = (std::min)(
+        kChunk + pattern.size(), section.size - session.scanOffset);
+    std::vector<std::uint8_t> data(wanted);
+    SIZE_T read = 0;
+    if (ReadProcessMemory(
+            process,
+            reinterpret_cast<const void*>(base + section.rva +
+                                          session.scanOffset),
+            data.data(), data.size(), &read)) {
+      data.resize(read);
+      if (scanBlock(base + section.rva + session.scanOffset, data)) {
+        ResetScan(&session);
+        return true;
       }
     }
+    session.scanOffset +=
+        (std::min)(kChunk, static_cast<std::size_t>(section.size) -
+                               session.scanOffset);
   }
+  if (session.scanSectionIndex < session.scanSections.size()) return false;
   for (const auto fallback : config.fallbacks) {
     EndpointState candidate = *endpoint;
     candidate.lastOffset = fallback;
@@ -786,28 +908,30 @@ void Runtime::ResolveOffset(void* rawProcess, std::uint32_t pid,
     if (!ReadCode(rawProcess, base, config, candidate).empty()) {
       *endpoint = candidate;
       endpoint->lastError = "dynamic scan failed, using validated fallback offset";
-      auto& session = Session(config.name);
       session.signatureAddress = 0;
       session.signatureBytes.clear();
       session.signatureMask.clear();
-      return;
+      ResetScan(&session);
+      return true;
     }
   }
   endpoint->lastOffset = 0;
   endpoint->lastError = "dynamic scan and fallback validation failed";
-  auto& session = Session(config.name);
   session.signatureAddress = 0;
   session.signatureBytes.clear();
   session.signatureMask.clear();
+  ResetScan(&session);
+  return true;
 }
 
 std::string Runtime::ReadCode(void* rawProcess, std::uintptr_t base,
                               const EndpointConfig& config,
                               const EndpointState& endpoint) {
+  if (config_.readObserver) config_.readObserver(config.name);
   const auto process = static_cast<HANDLE>(rawProcess);
   char buffer[16]{};
   SIZE_T read = 0;
-  if (config.name == "tdx" && endpoint.directRead) {
+  if (endpoint.directRead) {
     return ReadProcessMemory(
                process,
                reinterpret_cast<const void*>(base + endpoint.lastOffset),
@@ -840,13 +964,42 @@ void* Runtime::FindMainWindow(std::uint32_t pid) {
 
 bool Runtime::ExecuteThs(std::uint32_t timeoutMs, const std::string& code,
                          std::string* error, std::uint32_t* win32Error) {
-  const auto pid = FindProcess({"hexin.exe"});
+  std::string lastError;
+  std::uint32_t lastWin32Error = 0;
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    const bool completed = config_.thsAttemptExecutor
+                               ? config_.thsAttemptExecutor(
+                                     code, &lastError, &lastWin32Error)
+                               : ExecuteThsAttempt(timeoutMs, code, &lastError,
+                                                   &lastWin32Error);
+    if (completed)
+      return true;
+    ResetWriteSession();
+  }
+  *error = lastError;
+  *win32Error = lastWin32Error;
+  return false;
+}
+
+bool Runtime::AcquireThsWriteSession(std::string* error,
+                                     std::uint32_t* win32Error) {
+  if (thsWriteSession_.process) {
+    const auto process = static_cast<HANDLE>(thsWriteSession_.process);
+    if (WaitForSingleObject(process, 0) == WAIT_TIMEOUT &&
+        ProcessIdentity("ths", process) == thsWriteSession_.creationTime) {
+      const auto window = FindMainWindow(thsWriteSession_.pid);
+      if (window) {
+        thsWriteSession_.window = window;
+        if (config_.writeSessionObserver)
+          config_.writeSessionObserver("reuse");
+        return true;
+      }
+    }
+    ResetWriteSession();
+  }
+  const auto pid = FindProcess(config_.ths.processes);
   if (!pid) {
     *error = "ths process not found for command dispatch";
-    return false;
-  }
-  if (deferredAllocations_.size() >= 16) {
-    *error = "ths deferred command cleanup queue is full";
     return false;
   }
   const auto process = OpenProcess(
@@ -858,6 +1011,35 @@ bool Runtime::ExecuteThs(std::uint32_t timeoutMs, const std::string& code,
     *error = "failed to open ths process for command dispatch";
     return false;
   }
+  const auto creationTime = ProcessIdentity("ths", process);
+  const auto window = FindMainWindow(pid);
+  if (!creationTime || !window) {
+    CloseHandle(process);
+    *error = !creationTime
+                 ? "failed to identify ths process for command dispatch"
+                 : "ths compatible top-level window is missing or ambiguous";
+    return false;
+  }
+  thsWriteSession_.process = process;
+  thsWriteSession_.window = window;
+  thsWriteSession_.pid = pid;
+  thsWriteSession_.creationTime = creationTime;
+  if (config_.writeSessionObserver)
+    config_.writeSessionObserver("open");
+  return true;
+}
+
+bool Runtime::ExecuteThsAttempt(std::uint32_t timeoutMs,
+                                const std::string& code,
+                                std::string* error,
+                                std::uint32_t* win32Error) {
+  if (deferredAllocations_.size() >= 16) {
+    *error = "ths deferred command cleanup queue is full";
+    return false;
+  }
+  if (!AcquireThsWriteSession(error, win32Error)) return false;
+  const auto process = static_cast<HANDLE>(thsWriteSession_.process);
+  const auto window = static_cast<HWND>(thsWriteSession_.window);
   const unsigned char prefix =
       code[0] == '6' ? 0x11
                      : ((code[0] == '8' || code[0] == '4' || code[0] == '9')
@@ -875,28 +1057,28 @@ bool Runtime::ExecuteThs(std::uint32_t timeoutMs, const std::string& code,
     *win32Error = GetLastError();
     *error = "failed to allocate or write ths command";
     if (remote) VirtualFreeEx(process, remote, 0, MEM_RELEASE);
-    CloseHandle(process);
     return false;
-  } else {
-    DWORD_PTR ignored = 0;
-    const auto window = static_cast<HWND>(FindMainWindow(pid));
-    if (!window) {
-      *error = "ths compatible top-level window is missing or ambiguous";
-      VirtualFreeEx(process, remote, 0, MEM_RELEASE);
-      CloseHandle(process);
-      return false;
-    }
-    if (!SendMessageTimeoutA(window, 1168, 0, reinterpret_cast<LPARAM>(remote),
-                             SMTO_ABORTIFHUNG, timeoutMs, &ignored)) {
-      *win32Error = GetLastError();
-      *error = "ths command message timed out; cleanup deferred";
-      deferredAllocations_.push_back(
-          {process, remote, Clock::now() + Ms(30000)});
-      return false;
-    }
-    VirtualFreeEx(process, remote, 0, MEM_RELEASE);
   }
-  CloseHandle(process);
+  DWORD windowPid = 0;
+  GetWindowThreadProcessId(window, &windowPid);
+  if (!IsWindow(window) || windowPid != thsWriteSession_.pid) {
+    *error = "ths compatible top-level window changed before dispatch";
+    VirtualFreeEx(process, remote, 0, MEM_RELEASE);
+    return false;
+  }
+  DWORD_PTR ignored = 0;
+  if (!SendMessageTimeoutA(window, 1168, 0, reinterpret_cast<LPARAM>(remote),
+                           SMTO_ABORTIFHUNG, timeoutMs, &ignored)) {
+    *win32Error = GetLastError();
+    *error = "ths command message timed out; cleanup deferred";
+    deferredAllocations_.push_back(
+        {process, remote, SteadyNow() + Ms(30000)});
+    if (config_.writeSessionObserver)
+      config_.writeSessionObserver("deferred");
+    thsWriteSession_ = {};
+    return false;
+  }
+  VirtualFreeEx(process, remote, 0, MEM_RELEASE);
   return true;
 }
 
@@ -943,7 +1125,6 @@ void Runtime::SetUnavailable(const std::string& name,
 
 void Runtime::RecomputeHealth() {
   std::lock_guard lock(mutex_);
-  state_.active = true;
   const bool thsReady = state_.ths.health == "ready";
   const bool tdxReady = state_.tdx.health == "ready";
   const bool degraded = state_.ths.health == "degraded" ||
@@ -992,7 +1173,7 @@ void Runtime::CompleteConfirmations(TimePoint now,
     const auto endpoint = CopyEndpoint(at->target);
     if (endpoint.available && endpoint.code == at->code) {
       at->state = "confirmed";
-      at->completedAt = NowMs();
+      at->completedAt = TickNow();
       at->message = "target code confirmed by readback";
       StoreCommandStatus(*at);
       at = pendingConfirmations_.erase(at);
@@ -1000,10 +1181,10 @@ void Runtime::CompleteConfirmations(TimePoint now,
     }
     const auto timeout = config.commandConfirmMs == 0 ? 10000
                                                        : config.commandConfirmMs;
-    if (at->dispatchedAt != 0 && NowMs() - at->dispatchedAt >= timeout) {
+    if (at->dispatchedAt != 0 && TickNow() - at->dispatchedAt >= timeout) {
       at->state = "timed_out";
       at->errorStage = "confirmation";
-      at->completedAt = NowMs();
+      at->completedAt = TickNow();
       at->message = "target code confirmation timed out";
       StoreCommandStatus(*at);
       at = pendingConfirmations_.erase(at);
@@ -1027,52 +1208,13 @@ void Runtime::CleanupDeferredAllocations(TimePoint now) {
   }
 }
 
-void Runtime::UpdateLifecycle(TimePoint now, const RuntimeConfig& config,
-                              bool hasPendingCommands) {
-  std::string next = "cold";
-  TimePoint last;
-  TimePoint activeUntil;
-  {
-    std::lock_guard lock(queueMutex_);
-    last = lastBusinessActivity_;
-    activeUntil = activeUntil_;
-  }
-  if (hasPendingCommands || now < activeUntil) {
-    next = "hot";
-  } else if (last != TimePoint{}) {
-    const auto elapsed = std::chrono::duration_cast<Ms>(now - last).count();
-    if (elapsed < (config.warmHandleMs == 0 ? 300000
-                                            : config.warmHandleMs))
-      next = "warm";
-    else if (elapsed < (config.coldCacheMs == 0 ? 600000
-                                                : config.coldCacheMs))
-      next = "cool";
-  }
-
-  std::string previous;
-  {
-    std::lock_guard lock(mutex_);
-    previous = state_.activityState;
-    state_.activityState = next;
-    state_.active = next == "hot";
-    if (next != "hot") {
-      state_.stale = true;
-      state_.runtimeHealth = "idle";
-    }
-  }
-  if (next == "cool" && previous != "cool") {
-    CloseSessionHandle(&thsSession_);
-    CloseSessionHandle(&tdxSession_);
-  } else if (next == "cold" && previous != "cold") {
-    ResetSessions();
-    std::lock_guard lock(mutex_);
-    for (auto* endpoint : {&state_.ths, &state_.tdx}) {
-      endpoint->pid = 0;
-      endpoint->lastOffset = 0;
-      endpoint->available = false;
-      endpoint->health = "idle";
-    }
-  }
+void Runtime::UpdateActivity(TimePoint now) {
+  const bool active = now < thsSession_.activeUntil ||
+                      now < tdxSession_.activeUntil;
+  std::lock_guard lock(mutex_);
+  if (!state_.initialized) return;
+  state_.active = active;
+  state_.activityState = active ? "hot" : "warm";
 }
 
 }  // namespace onclaw_tdx_ths
