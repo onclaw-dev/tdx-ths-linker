@@ -37,10 +37,14 @@ test("Node client waits on command status rather than state inference", async ()
           clientId: "node-test", requestId: "request-1", message: "queued" }
       : { target: "tdx", code: "600000", clientId: "node-test", requestId: "request-1",
           state: ++statusCalls > 1 ? "confirmed" : "dispatched", errorStage: "",
-          message: "ok", queuedAt: 1, dispatchedAt: 2, completedAt: 3, win32Error: 0 },
+          message: "ok", queuedAt: 1, dispatchedAt: 2, completedAt: 3, win32Error: 0,
+          profileId: "ths-profile", attemptCount: 2, recoveryAttempted: true },
   });
   const client = createAgentClient({ fetch: request, clientId: "node-test" });
   const result = await client.setCodeAndWait("tdx", "600000", 500);
   assert.equal(result.state, "confirmed");
   assert.equal(statusCalls, 2);
+  assert.equal(result.profileId, "ths-profile");
+  assert.equal(result.attemptCount, 2);
+  assert.equal(result.recoveryAttempted, true);
 });

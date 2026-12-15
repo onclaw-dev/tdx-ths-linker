@@ -23,6 +23,15 @@ export interface LinkerCommandStatus {
   dispatchedAt: number;
   completedAt: number;
   win32Error: number;
+  profileId?: string;
+  windowClass?: string;
+  windowTitle?: string;
+  preCommandCode?: string;
+  observedCode?: string;
+  processId?: number;
+  attemptCount?: number;
+  messageDurationMs?: number;
+  recoveryAttempted?: boolean;
 }
 
 export interface LinkerEndpointState {

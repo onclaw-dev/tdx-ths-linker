@@ -26,7 +26,11 @@ class FakeTransport:
             return {"target": "tdx", "code": "600825", "clientId": "python-test",
                     "requestId": "request-confirmed", "state": "confirmed",
                     "errorStage": "", "message": "confirmed", "queuedAt": 1,
-                    "dispatchedAt": 2, "completedAt": 3, "win32Error": 0}
+                    "dispatchedAt": 2, "completedAt": 3, "win32Error": 0,
+                    "profileId": "ths-profile", "windowClass": "AfxWnd",
+                    "windowTitle": "THS", "preCommandCode": "600000",
+                    "observedCode": "600825", "attemptCount": 2,
+                    "messageDurationMs": 4, "recoveryAttempted": True}
         return {**body, "ok": True, "accepted": True, "status": "accepted", "message": "accepted"}
 
 
@@ -53,4 +57,7 @@ def test_python_client_waits_for_structured_command_status():
     client = Client(_transport=transport, _ensure=False, client_id="python-test")
     result = client.set_code_and_wait("tdx", "600825", timeout=0.5)
     assert result.state == "confirmed"
+    assert result.profile_id == "ths-profile"
+    assert result.attempt_count == 2
+    assert result.recovery_attempted
     assert transport.calls[-1][0].startswith("/v1/command-status?")

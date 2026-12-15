@@ -20,7 +20,7 @@
 #include "resource.h"
 
 #ifndef ONCLAW_TDX_THS_VERSION
-#define ONCLAW_TDX_THS_VERSION "0.2.0"
+#define ONCLAW_TDX_THS_VERSION "0.2.1"
 #endif
 
 namespace {
@@ -245,7 +245,17 @@ std::string CommandJson(const onclaw_tdx_ths::CommandStatus& value) {
          std::to_string(value.queuedAt) + ",\"dispatchedAt\":" +
          std::to_string(value.dispatchedAt) + ",\"completedAt\":" +
          std::to_string(value.completedAt) + ",\"win32Error\":" +
-         std::to_string(value.win32Error) + "}";
+         std::to_string(value.win32Error) + ",\"profileId\":\"" +
+         JsonEscape(value.profileId) + "\",\"windowClass\":\"" +
+         JsonEscape(value.windowClass) + "\",\"windowTitle\":\"" +
+         JsonEscape(value.windowTitle) + "\",\"preCommandCode\":\"" +
+         JsonEscape(value.preCommandCode) + "\",\"observedCode\":\"" +
+         JsonEscape(value.observedCode) + "\",\"attemptCount\":" +
+         std::to_string(value.attemptCount) + ",\"processId\":" +
+         std::to_string(value.processId) + ",\"messageDurationMs\":" +
+         std::to_string(value.messageDurationMs) +
+         ",\"recoveryAttempted\":" +
+         (value.recoveryAttempted ? "true" : "false") + "}";
 }
 
 std::string StateJson() {
