@@ -134,7 +134,7 @@ npx --no-install tdx-ths-linker --json --accept-license set 600825 --target ths 
 1. 下载 `onclaw-tdx-ths-setup-win-x64.exe`。
 2. 在可见安装界面中确认许可和安装位置。
 3. 安装包接管当前 Agent，注册 `onclaw-tdx-ths://` 并启动服务。
-4. 网页由用户点击唤醒协议，为当前精确 Origin 授予进程期写权限。
+4. 网页由用户点击唤醒协议；该协议只启动或复用 Agent，不管理 Origin 权限。
 5. 网页通过 `http://127.0.0.1:17654/v1/*` 读取状态和提交代码。
 
 <p align="center">
@@ -150,7 +150,7 @@ npx --no-install tdx-ths-linker --json --accept-license set 600825 --target ths 
 
 <http://onclaw.cc/linker/onclaw-tdx-ths-setup-win-x64.exe>
 
-完整接入流程、Origin 授权规则、Python `requests` 示例和 Web 页面代码见 [Web 快速接入文档](examples/web-quickstart/README.md)。
+完整接入流程、开放 loopback 调用规则、Python `requests` 示例和 Web 页面代码见 [Web 快速接入文档](examples/web-quickstart/README.md)。
 
 ## License
 

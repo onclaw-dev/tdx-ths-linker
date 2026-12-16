@@ -10,17 +10,15 @@
 #include <cctype>
 #include <cstdlib>
 #include <future>
-#include <mutex>
 #include <sstream>
 #include <string>
 #include <thread>
-#include <unordered_set>
 
 #include "linker_runtime.h"
 #include "resource.h"
 
 #ifndef ONCLAW_TDX_THS_VERSION
-#define ONCLAW_TDX_THS_VERSION "0.2.2"
+#define ONCLAW_TDX_THS_VERSION "0.2.3"
 #endif
 
 namespace {
@@ -33,8 +31,6 @@ constexpr UINT kActivateMessage = WM_APP + 1;
 constexpr char kAgentVersion[] = ONCLAW_TDX_THS_VERSION;
 
 std::atomic<bool> running{true};
-std::mutex activationMutex;
-std::unordered_set<std::string> allowedOrigins;
 onclaw_tdx_ths::Runtime runtime;
 
 std::string Utf8(const std::wstring& value) {
@@ -80,33 +76,24 @@ std::string UrlDecode(const std::string& value) {
   return result;
 }
 
+bool ValidPercentEncoding(const std::string& value) {
+  for (std::size_t i = 0; i < value.size(); ++i) {
+    if (value[i] != '%') continue;
+    if (i + 2 >= value.size() ||
+        !std::isxdigit(static_cast<unsigned char>(value[i + 1])) ||
+        !std::isxdigit(static_cast<unsigned char>(value[i + 2])))
+      return false;
+    i += 2;
+  }
+  return true;
+}
+
 bool SafeIdentifier(const std::string& value) {
   return !value.empty() && value.size() <= 128 &&
          std::all_of(value.begin(), value.end(), [](unsigned char ch) {
            return std::isalnum(ch) || ch == '-' || ch == '_' || ch == '.' ||
                   ch == ':';
          });
-}
-
-bool SafeOrigin(const std::string& value) {
-  if (value.size() < 9 || value.size() > 512 ||
-      value.find_first_of("/?#@ \t\r\n", 8) != std::string::npos)
-    return false;
-  const auto validPort = [](const std::string& authority,
-                            const std::string& host) {
-    if (authority == host) return true;
-    if (authority.rfind(host + ":", 0) != 0) return false;
-    const auto port = authority.substr(host.size() + 1);
-    return !port.empty() &&
-           std::all_of(port.begin(), port.end(), [](unsigned char ch) {
-             return std::isdigit(ch) != 0;
-           });
-  };
-  if (value.rfind("https://", 0) == 0) return value.size() > 8;
-  if (value.rfind("http://", 0) != 0) return false;
-  const auto authority = value.substr(7);
-  return validPort(authority, "localhost") ||
-         validPort(authority, "127.0.0.1");
 }
 
 bool Activate(const std::string& uri) {
@@ -121,29 +108,31 @@ bool Activate(const std::string& uri) {
   else
     return false;
 
-  std::string version, origin;
+  const auto queryText = uri.substr(queryAt);
+  if (queryText.empty() || queryText.front() == '&' || queryText.back() == '&')
+    return false;
+
+  std::string version;
   bool sawVersion = false, sawOrigin = false;
-  std::stringstream query(uri.substr(queryAt));
+  std::stringstream query(queryText);
   std::string part;
   while (std::getline(query, part, '&')) {
     const auto equals = part.find('=');
     if (equals == std::string::npos || equals == 0) return false;
     const auto key = part.substr(0, equals);
-    const auto value = UrlDecode(part.substr(equals + 1));
+    const auto encodedValue = part.substr(equals + 1);
+    if (!ValidPercentEncoding(encodedValue)) return false;
+    const auto value = UrlDecode(encodedValue);
     if (key == "v" && !sawVersion) {
       version = value;
       sawVersion = true;
     } else if (key == "origin" && !sawOrigin) {
-      origin = value;
       sawOrigin = true;
     } else {
       return false;
     }
   }
-  if (version != "1" || !SafeOrigin(origin)) return false;
-  std::lock_guard lock(activationMutex);
-  allowedOrigins.insert(origin);
-  return true;
+  return sawVersion && version == "1";
 }
 
 std::string JsonEscape(const std::string& value) {
@@ -185,7 +174,6 @@ bool JsonBool(const std::string& body, const std::string& key) {
 struct Request {
   std::string method;
   std::string path;
-  std::string host;
   std::string origin;
   std::string body;
 };
@@ -209,8 +197,7 @@ bool ParseRequest(const std::string& raw, Request* request) {
     if (separator == std::string::npos) continue;
     const auto key = Lower(Trim(line.substr(0, separator)));
     const auto value = Trim(line.substr(separator + 1));
-    if (key == "host") request->host = value;
-    else if (key == "origin") request->origin = value;
+    if (key == "origin") request->origin = value;
     else if (key == "content-length")
       contentLength = std::strtoul(value.c_str(), nullptr, 10);
   }
@@ -292,8 +279,8 @@ std::string Response(int status, const std::string& body,
       "Cache-Control: no-store\r\nConnection: close\r\nContent-Length: " +
       std::to_string(body.size()) + "\r\n";
   if (!origin.empty()) {
-    headers += "Access-Control-Allow-Origin: " + origin +
-               "\r\nVary: Origin\r\nAccess-Control-Allow-Headers: Content-Type\r\n"
+    headers += "Access-Control-Allow-Origin: *"
+               "\r\nAccess-Control-Allow-Headers: Content-Type\r\n"
                "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
                "Access-Control-Allow-Private-Network: true\r\n"
                "Access-Control-Max-Age: 300\r\n";
@@ -301,25 +288,13 @@ std::string Response(int status, const std::string& body,
   return headers + "\r\n" + body;
 }
 
-bool WriteAuthorized(const Request& request) {
-  if (request.origin.empty()) return true;
-  std::lock_guard lock(activationMutex);
-  return allowedOrigins.find(request.origin) != allowedOrigins.end();
-}
-
 std::string Handle(const Request& request) {
-  if (request.host != "127.0.0.1:17654")
-    return Response(403, "{\"error\":\"invalid_host\"}");
-  if (!request.origin.empty() && !SafeOrigin(request.origin))
-    return Response(403, "{\"error\":\"invalid_origin\"}");
   if (request.method == "OPTIONS") return Response(204, "", request.origin);
   if (request.method == "GET" && request.path == "/v1/health") {
     return Response(200,
                     "{\"ok\":true,\"protocolVersion\":1,\"agentVersion\":\"" +
                     std::string(kAgentVersion) +
-                        "\",\"writableTargets\":[\"tdx\",\"ths\"],\"writeAuthorized\":" +
-                        (WriteAuthorized(request) ? "true" : "false") +
-                        "}",
+                        "\",\"writableTargets\":[\"tdx\",\"ths\"],\"writeAuthorized\":true}",
                     request.origin);
   }
   if (request.method == "GET" && request.path == "/v1/state")
@@ -353,9 +328,6 @@ std::string Handle(const Request& request) {
                     request.origin);
   }
   if (request.method == "POST" && request.path == "/v1/set-code") {
-    if (!WriteAuthorized(request))
-      return Response(403, "{\"error\":\"origin_not_authorized\"}",
-                      request.origin);
     const auto clientId = JsonString(request.body, "clientId");
     const auto requestId = JsonString(request.body, "requestId");
     if (!SafeIdentifier(clientId) || !SafeIdentifier(requestId))

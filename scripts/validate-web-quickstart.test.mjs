@@ -7,7 +7,7 @@ const readme = await readFile(new URL("../examples/web-quickstart/README.md", im
 const projectReadme = await readFile(new URL("../README.md", import.meta.url), "utf8");
 
 test("quickstart uses a pinned npm ESM build and high-level APIs", () => {
-  assert.match(html, /cdn\.jsdelivr\.net\/npm\/tdx-ths-linker@0\.1\.5\/dist\/index\.mjs/);
+  assert.match(html, /cdn\.jsdelivr\.net\/npm\/tdx-ths-linker@0\.2\.3\/dist\/index\.mjs/);
   assert.match(html, /createWebLinker/);
   assert.match(html, /createStockLinkRuntime/);
   assert.match(html, /http:\/\/onclaw\.cc\/linker\/onclaw-tdx-ths-setup-win-x64\.exe/);
@@ -32,9 +32,11 @@ test("quickstart reuses installer consent and demonstrates recovery, writes, and
   assert.match(html, /tdx-to-ths/);
 });
 
-test("quickstart documents localhost and production npm usage", () => {
+test("quickstart documents direct-file, localhost, and production npm usage", () => {
   assert.match(readme, /http:\/\/localhost:8080/);
   assert.match(readme, /file:\/\//);
+  assert.match(html, /直接双击本 HTML/);
+  assert.doesNotMatch(html, /不支持直接使用/);
   assert.match(readme, /npm install tdx-ths-linker/);
   assert.match(readme, /onclaw\.cc\/linker\/onclaw-tdx-ths-setup-win-x64\.exe/);
   assert.match(readme, /生产项目/);
@@ -75,6 +77,7 @@ test("Web docs specify the complete Python requests and JSON protocol flow", () 
   assert.match(readme, /"code": "600825"/);
   assert.match(readme, /"clientId":/);
   assert.match(readme, /"requestId":/);
-  assert.match(readme, /origin_not_authorized/);
+  assert.doesNotMatch(readme, /invalid_host|invalid_origin|origin_not_authorized/);
+  assert.match(readme, /不按 Host 或 Origin 授权/);
   assert.match(readme, /accepted: true.*调度器接受/s);
 });

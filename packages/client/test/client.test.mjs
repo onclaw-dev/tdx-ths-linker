@@ -8,6 +8,10 @@ test("activation URL carries only protocol v1 and origin", () => {
     buildActivationUrl("https://example.com"),
     "onclaw-tdx-ths://activate?v=1&origin=https%3A%2F%2Fexample.com",
   );
+  assert.equal(
+    buildActivationUrl("null"),
+    "onclaw-tdx-ths://activate?v=1&origin=null",
+  );
 });
 
 test("local Node client uses the Origin-less Agent HTTP boundary", async () => {

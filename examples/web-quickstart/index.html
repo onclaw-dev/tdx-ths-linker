@@ -194,7 +194,7 @@
             <div class="field"><label for="mode">联动方向</label><select id="mode"><option value="off">关闭</option><option value="read-only">只读观察</option><option value="ths-to-tdx">THS → TDX</option><option value="tdx-to-ths">TDX → THS</option></select></div>
             <div class="button-row"><button id="start" class="button button-secondary" disabled>启动轮询</button><button id="stop" class="button button-quiet" disabled>停止轮询</button></div>
           </div>
-          <p class="hint">页面必须通过 HTTPS 或 <code>http://localhost</code> 打开，不支持直接使用 <code>file://</code>。</p>
+          <p class="hint">可直接双击本 HTML 以 <code>file://</code> 运行，也可嵌入任意 Windows 网页；浏览器仍可能询问本地网络访问权限。</p>
         </div>
       </section>
     </main>
@@ -202,7 +202,7 @@
   </div>
 
   <script type="module">
-    import { createStockLinkRuntime, createWebLinker } from "https://cdn.jsdelivr.net/npm/tdx-ths-linker@0.1.5/dist/index.mjs";
+    import { createStockLinkRuntime, createWebLinker } from "https://cdn.jsdelivr.net/npm/tdx-ths-linker@0.2.3/dist/index.mjs";
 
     const INSTALLER_URL = "http://onclaw.cc/linker/onclaw-tdx-ths-setup-win-x64.exe";
     const byId = (id) => document.getElementById(id);
@@ -228,7 +228,7 @@
 
     byId("installer").href = web.installerUrl;
     if (!web.environment.ok) {
-      setConnection(`${web.environment.status}: ${web.environment.message}。安装后仍需从 HTTPS 或 http://localhost 打开本页面。`, "danger");
+      setConnection(`${web.environment.status}: ${web.environment.message}。该组件仅支持 Windows。`, "danger");
       byId("connect").disabled = true;
     }
 
@@ -259,7 +259,7 @@
     byId("connect").addEventListener("click", connect);
     byId("retry").addEventListener("click", connect);
     byId("installer").addEventListener("click", () => {
-      setConnection(web.environment.ok ? "安装包开始下载。请运行安装程序，完成后返回本页点击“已安装，唤醒并连接”。" : "安装包开始下载。安装完成后，请改用 HTTPS 或 http://localhost 打开本页再连接。", "working");
+      setConnection(web.environment.ok ? "安装包开始下载。请运行安装程序，完成后返回本页点击“已安装，唤醒并连接”。" : "安装包开始下载。安装完成后，请在 Windows 浏览器中打开本页再连接。", "working");
     });
     byId("read").addEventListener("click", async () => {
       try { renderState(await web.client.getState()); setConnection("状态读取完成", "success"); }

@@ -57,6 +57,6 @@ npm 与 PyPI 不安装、不注册，直接运行包内 Agent。Web 安装包会
 ## 安全边界
 
 - Agent 只监听 `127.0.0.1`。
-- 浏览器写入需要自定义协议激活后的精确 Origin 授权。
-- 无 Origin 的本地 CLI/Node/Harness 请求按当前用户本地信任边界处理。
+- Agent 把 loopback 可达性视为调用权限，不按 `Host` 或 `Origin` 区分网页、CLI、Node 或 Harness；任意获浏览器许可访问 loopback 的网页均可读写。
+- 自定义协议只负责启动或复用 Agent；HTTP 层继续严格校验请求大小、协议字段和业务参数。
 - 所有调用共享一个 target-global 调度器，不会创建互相竞争的原生 Runtime。

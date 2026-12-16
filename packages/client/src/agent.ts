@@ -93,7 +93,7 @@ export function createAgentClient(options: AgentClientOptions = {}): OnclawClien
           return { ok: false, status: "protocol_mismatch", message: "Agent protocol version mismatch" };
         }
         if (!health.writeAuthorized) {
-          return { ok: false, status: "pairing_failed", message: "Agent Origin grant is pending" };
+          return { ok: false, status: "pairing_failed", message: "Agent activation is pending" };
         }
         return {
           ok: true,

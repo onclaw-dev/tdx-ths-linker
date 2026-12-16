@@ -53,7 +53,7 @@ Web 页面与 TDX、THS 同时运行时，可以在网页端读取两端当前�
 ### 工作链路
 
 ```text
-HTTPS / localhost Web 页面
+任意 Windows Web 页面（含 file://）
           │
           │ onclaw-tdx-ths://activate
           ▼
@@ -64,14 +64,14 @@ Windows Agent（用户目录安装）
 共享 C++ runtime ── TDX / THS
 ```
 
-浏览器受安全沙箱限制，不能直接读取其他 Windows 进程的内存，也不能直接加载本项目的 DLL。为此，本项目提供一个本机代理 EXE（Agent）：安装包负责安装 Agent 并注册 `onclaw-tdx-ths://`，网页先用该协议授予当前 Origin 写权限，再通过只监听本机回环地址的 HTTP API 完成读取和写入。
+浏览器受安全沙箱限制，不能直接读取其他 Windows 进程的内存，也不能直接加载本项目的 DLL。为此，本项目提供一个本机代理 EXE（Agent）：安装包负责安装 Agent 并注册 `onclaw-tdx-ths://`，网页用该协议启动 Agent，再通过只监听本机回环地址的 HTTP API 完成读取和写入。
 
 Agent 实现并维护的是两层协议：
 
-1. `onclaw-tdx-ths://`：由浏览器真实用户操作触发，用于启动 Agent，并授予网页 `Origin` 进程期写权限。
+1. `onclaw-tdx-ths://`：由浏览器真实用户操作触发，只用于启动或复用 Agent。
 2. `http://127.0.0.1:17654/v1/*`：用于无 session 初始化 runtime、读取状态和设置代码。
 
-Agent 只在内存中保存当前进程已授权的 Origin，不在网页中暴露 TDX、THS 的进程内存，也不把股票代码或授权信息保存到安装目录。授权在 Agent 退出后自动清空。
+Agent 不保存 Origin 授权集合，也不在网页中暴露 TDX、THS 的进程内存，不把股票代码保存到安装目录。loopback API 对所有可达调用方开放，但操作仍受协议和业务参数校验。
 
 ### 安装位置与监听参数
 
@@ -83,7 +83,7 @@ Agent 只在内存中保存当前进程已授权的 Origin，不在网页中暴�
 | HTTP 地址 | `http://127.0.0.1:17654` | 仅监听本机，不绑定局域网或公网 |
 | 协议版本 | `1` | 当前激活与 HTTP 合约版本 |
 | 支持平台 | Windows x64 | Web 页面必须运行在 Windows 浏览器中 |
-| 页面来源 | HTTPS 或 `http://localhost` | 普通远程 HTTP 和 `file://` 不允许联动 |
+| 页面来源 | 任意 Windows 浏览器页面 | 支持 HTTPS、HTTP、localhost 与直接双击的 `file://` |
 
 ### 浏览器唤醒协议
 
@@ -96,20 +96,20 @@ onclaw-tdx-ths://activate?v=1&origin=<网页Origin>
 | 参数 | 必填 | 说明 |
 | --- | --- | --- |
 | `v` | 是 | 激活协议版本，当前为 `1` |
-| `origin` | 是 | 发起连接的精确网页 Origin，例如 `http://localhost:8080` |
+| `origin` | 否 | 协议 v1 兼容参数；可为 `null` 或其他有界值，Agent 忽略其内容 |
 
-Agent 不接受额外参数、重复参数或不安全 Origin。浏览器询问是否打开外部应用时，必须由用户明确确认。
+Agent 不接受额外参数、重复参数、错误版本、畸形查询或超长 URI。`origin` 不参与授权。浏览器询问是否打开外部应用时，仍须由用户明确确认。
 
 ### 本地 HTTP API
 
 | 方法与路径 | 认证 | 用途 |
 | --- | --- | --- |
-| `GET /v1/health` | 无 | 检查 Agent、协议版本和当前 Origin 写权限 |
+| `GET /v1/health` | 无 | 检查 Agent 和协议版本；`writeAuthorized` 兼容字段恒为 `true` |
 | `POST /v1/initialize` | 无 | 幂等初始化 runtime；安装器已完成许可证确认 |
 | `GET /v1/state` | 无 | 读取 TDX、THS 可用性与当前代码，并唤醒空闲 runtime |
-| `POST /v1/set-code` | 已授权 Origin | 向明确的 `tdx` 或 `ths` 发送六位代码 |
+| `POST /v1/set-code` | 无调用方授权 | 向明确的 `tdx` 或 `ths` 发送六位代码；校验业务参数 |
 
-网页写入会携带精确 Origin；不存在短期 session。高频写入按目标在 300 ms 内执行首值并只保留最后一个不同尾值。页面仍会继续读取状态，直到目标端返回指定代码才显示确认成功。
+浏览器可携带任意 Origin（`file://` 通常发送 `Origin: null`），也可由非浏览器调用方省略 Origin；Agent 对这些请求采用相同语义。高频写入按目标在 300 ms 内执行首值并只保留最后一个不同尾值。页面仍会继续读取状态，直到目标端返回指定代码才显示确认成功。
 
 ### Python requests 协议示例
 
@@ -136,13 +136,13 @@ BASE_URL = "http://127.0.0.1:17654"
 ORIGIN = "http://localhost:8080"
 CODE = "600825"
 
-# 1. 通过自定义协议唤醒 Agent，并授权当前 Origin 写入。
+# 1. 通过自定义协议唤醒 Agent；origin 仅为旧客户端兼容参数。
 activation_url = "onclaw-tdx-ths://activate?" + urllib.parse.urlencode(
     {"v": "1", "origin": ORIGIN}
 )
 webbrowser.open(activation_url)
 
-# 2. 等待本机 Agent 开始监听。所有请求都必须携带精确 Origin。
+# 2. 等待本机 Agent 开始监听。此处携带 Origin 仅用于展示浏览器等价请求。
 origin_headers = {"Origin": ORIGIN}
 deadline = time.monotonic() + 10
 while True:
@@ -190,7 +190,7 @@ command.raise_for_status()
 print(json.dumps(command.json(), ensure_ascii=False, indent=2))
 ```
 
-`requests` 会根据 `BASE_URL` 自动生成正确的 `Host: 127.0.0.1:17654`，使用 `json=` 时也会自动设置 `Content-Type: application/json`。`ORIGIN` 必须与激活 URI 中的 `origin` 完全一致；生产网页应替换为自己的 HTTPS Origin。
+`requests` 会根据 `BASE_URL` 自动生成 Host，使用 `json=` 时也会自动设置 `Content-Type: application/json`。Agent 不按 Host 或 Origin 授权；删除 `origin_headers` 或改为 `Origin: null` 也使用同一接口语义。
 
 #### 1. 健康检查
 
@@ -200,7 +200,7 @@ print(json.dumps(command.json(), ensure_ascii=False, indent=2))
 {
   "ok": true,
   "protocolVersion": 1,
-  "agentVersion": "0.2.2",
+  "agentVersion": "0.2.3",
   "writableTargets": ["tdx", "ths"],
   "writeAuthorized": true
 }
@@ -318,15 +318,12 @@ print(json.dumps(command.json(), ensure_ascii=False, indent=2))
 
 ```json
 {
-  "error": "invalid_origin"
+  "error": "invalid_caller_identity"
 }
 ```
 
 | `error` | 含义 |
 | --- | --- |
-| `invalid_host` | 请求 Host 不是 `127.0.0.1:17654` |
-| `invalid_origin` | Origin 格式不安全 |
-| `origin_not_authorized` | 浏览器 Origin 尚未通过自定义协议获得写权限 |
 | `invalid_caller_identity` | `clientId` 或 `requestId` 缺失或格式无效 |
 | `not_found` | 请求路径不存在 |
 
@@ -393,13 +390,13 @@ print(json.dumps(command.json(), ensure_ascii=False, indent=2))
 
 ### 本地运行示例
 
-本仓库的 HTML 示例使用固定版本 npm ESM CDN，无需前端构建：
+本仓库的 HTML 示例使用固定版本 npm ESM CDN，无需前端构建。安装 Agent 后，可下载 `index.html` 并直接双击运行；也可启动本地 HTTP 服务器：
 
 ```powershell
 py -m http.server 8080 --directory examples/web-quickstart
 ```
 
-使用 Windows 浏览器打开：
+使用 Windows 浏览器直接打开 `file:///.../index.html`，或打开：
 
 <http://localhost:8080/index.html>
 
@@ -437,7 +434,7 @@ const linker = createWebLinker({
 
 ### 第 2 步：确认连接状态
 
-Agent 被唤醒后，页面会轮询 `127.0.0.1:17654`、领取 session 并初始化 runtime。成功状态如下：
+Agent 被唤醒后，页面会轮询 `127.0.0.1:17654` 并初始化无 session 的 runtime。成功状态如下：
 
 <p align="center">
   <a href="../../imgs/preview5.png">
@@ -447,7 +444,7 @@ Agent 被唤醒后，页面会轮询 `127.0.0.1:17654`、领取 session 并初�
 
 状态栏出现 `connected` 后，读取和设置按钮会变为可用。如果一直显示不可用，应检查：
 
-- 页面是否通过 HTTPS 或 `http://localhost` 打开。
+- 页面是否运行在 Windows 浏览器中；`file://`、远程 HTTP、localhost 和 HTTPS 均受支持。
 - 浏览器是否允许打开外部应用及访问本地网络。
 - Windows 防火墙或安全软件是否阻止 Agent。
 - `127.0.0.1:17654` 是否被其他进程占用。

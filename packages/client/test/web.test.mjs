@@ -15,14 +15,16 @@ const prepared = {
 
 const initialized = { ok: true, licenseState: "accepted", message: "ready", runtimeHealth: "ready" };
 
-test("Web environment accepts Windows HTTPS and localhost only", () => {
+test("Web environment accepts every Windows page origin", () => {
   assert.equal(inspectWebAgentEnvironment({ origin: "https://example.com", platform: "Win32" }).status, "supported");
   assert.equal(inspectWebAgentEnvironment({ origin: "http://localhost:8080", platform: "Win32" }).status, "supported");
-  assert.equal(inspectWebAgentEnvironment({ origin: "http://example.com", platform: "Win32" }).status, "insecure_origin");
+  assert.equal(inspectWebAgentEnvironment({ origin: "http://example.com", platform: "Win32" }).status, "supported");
+  assert.equal(inspectWebAgentEnvironment({ origin: "null", platform: "Win32" }).status, "supported");
+  assert.equal(inspectWebAgentEnvironment({ origin: "opaque or malformed", platform: "Win32" }).status, "supported");
   assert.equal(inspectWebAgentEnvironment({ origin: "https://example.com", platform: "MacIntel" }).status, "unsupported_platform");
 });
 
-test("Web connector opens synchronously, retries Origin grant, and initializes after consent", async () => {
+test("Web connector opens synchronously, retries Agent readiness, and initializes after consent", async () => {
   const events = [];
   let attempt = 0;
   let clock = 0;

@@ -31,7 +31,7 @@ export function validateVersionEntries(tag, entries) {
 }
 
 export async function readVersionEntries(root = scriptRoot) {
-  const [rootPackageText, clientPackageText, lockText, pyproject, pythonPackage, cmake, agent, cliBin] = await Promise.all([
+  const [rootPackageText, clientPackageText, lockText, pyproject, pythonPackage, cmake, agent, cliBin, webExample] = await Promise.all([
     readFile(join(root, "package.json"), "utf8"),
     readFile(join(root, "packages", "client", "package.json"), "utf8"),
     readFile(join(root, "package-lock.json"), "utf8"),
@@ -40,10 +40,15 @@ export async function readVersionEntries(root = scriptRoot) {
     readFile(join(root, "CMakeLists.txt"), "utf8"),
     readFile(join(root, "native", "agent", "main.cpp"), "utf8"),
     readFile(join(root, "packages", "client", "src", "cli-bin.ts"), "utf8"),
+    readFile(join(root, "examples", "web-quickstart", "index.html"), "utf8"),
   ]);
   const rootPackage = JSON.parse(rootPackageText);
   const clientPackage = JSON.parse(clientPackageText);
   const lock = JSON.parse(lockText);
+  const releaseNotes = await readFile(
+    join(root, "docs", "releases", `v${rootPackage.version}.md`),
+    "utf8",
+  ).catch(() => "");
 
   return [
     { name: "package.json", version: rootPackage.version },
@@ -81,6 +86,22 @@ export async function readVersionEntries(root = scriptRoot) {
     {
       name: "packages/client/src/cli-bin.ts",
       version: requireMatch(cliBin, /version:\s*"([^"]+)"/, "npm CLI"),
+    },
+    {
+      name: "examples/web-quickstart/index.html",
+      version: requireMatch(
+        webExample,
+        /cdn\.jsdelivr\.net\/npm\/tdx-ths-linker@([^/]+)\/dist\/index\.mjs/,
+        "Web example client",
+      ),
+    },
+    {
+      name: `docs/releases/v${rootPackage.version}.md`,
+      version: requireMatch(
+        releaseNotes,
+        /^<!-- release-version: ([^ ]+) -->$/m,
+        "release notes",
+      ),
     },
   ];
 }

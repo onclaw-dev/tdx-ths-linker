@@ -185,8 +185,12 @@ jobs:
           rm release-assets/onclaw-tdx-ths-agent.exe
           sha256sum release-assets/onclaw-tdx-ths-setup-win-x64.exe > release-assets/SHA256SUMS.txt
           cp examples/web-quickstart/index.html release-assets/onclaw-tdx-ths-web-example.html
+          notes_file="docs/releases/${RELEASE_TAG}.md"
+          release_title="TDX / THS Linker ${RELEASE_TAG}"
+          test -f "$notes_file"
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$RELEASE_TAG" --title "$release_title" --notes-file "$notes_file" --repo "$GITHUB_REPOSITORY"
             gh release upload "$RELEASE_TAG" release-assets/* --clobber --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$RELEASE_TAG" release-assets/* --generate-notes --verify-tag --repo "$GITHUB_REPOSITORY"
+            gh release create "$RELEASE_TAG" release-assets/* --title "$release_title" --notes-file "$notes_file" --verify-tag --repo "$GITHUB_REPOSITORY"
           fi

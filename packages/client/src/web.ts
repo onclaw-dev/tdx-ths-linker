@@ -59,9 +59,6 @@ export interface WebLinker {
   connect: (options: WebLinkerConnectOptions) => Promise<WebLinkerConnectionResult>;
 }
 
-const isLocalHostname = (hostname: string): boolean =>
-  hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
-
 export function inspectWebAgentEnvironment(options: {
   origin?: string;
   userAgent?: string;
@@ -78,26 +75,6 @@ export function inspectWebAgentEnvironment(options: {
       ok: false,
       status: "unsupported_platform",
       message: "Web Agent is available only on Windows",
-      origin,
-    };
-  }
-
-  try {
-    const url = new URL(origin);
-    const secure = url.protocol === "https:" || (url.protocol === "http:" && isLocalHostname(url.hostname));
-    if (!secure) {
-      return {
-        ok: false,
-        status: "insecure_origin",
-        message: "Web Agent requires HTTPS or a localhost HTTP origin",
-        origin,
-      };
-    }
-  } catch {
-    return {
-      ok: false,
-      status: "insecure_origin",
-      message: "Web Agent requires a valid HTTPS or localhost origin",
       origin,
     };
   }

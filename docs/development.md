@@ -19,6 +19,8 @@ npm run test:examples
 
 客户端只通过 Agent HTTP 工作，不再构建 `.node`、C ABI DLL 或 Python 原生扩展。
 
+Web 示例同时覆盖直接双击的 `file://`、localhost、远程 HTTP 与 HTTPS 页面模型。Agent 对这些调用方使用开放的 loopback API，不按 Host/Origin 授权；浏览器自身的 Local Network Access 决定仍需在目标浏览器中验证。
+
 Python 测试与 wheel：
 
 ```powershell

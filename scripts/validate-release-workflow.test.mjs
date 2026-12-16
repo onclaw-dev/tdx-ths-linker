@@ -6,6 +6,7 @@ const workflow = await readFile(new URL("../.github/workflows/python-publish.yml
 const installerScript = await readFile(new URL("../setup/onclaw-tdx-ths-setup.nsi", import.meta.url), "utf8");
 const npmPackage = await readFile(new URL("../packages/client/package.json", import.meta.url), "utf8");
 const agentSource = await readFile(new URL("../native/agent/main.cpp", import.meta.url), "utf8");
+const releaseNotes = await readFile(new URL("../docs/releases/v0.2.3.md", import.meta.url), "utf8");
 
 test("release workflow is triggered only by v-prefixed tag pushes", () => {
   assert.match(workflow, /on:\s*\n\s+push:\s*\n\s+tags:\s*\["v\*"\]/);
@@ -44,13 +45,56 @@ test("release builds but never installs or uninstalls the registered Agent", () 
   assert.match(installerScript, /Exec '\"\$INSTDIR\\onclaw-tdx-ths-agent\.exe\"'/);
 });
 
-test("installer health probe uses the exact Host accepted by the Agent", () => {
+test("installer health probe remains conventional while Agent caller policy is open", () => {
   assert.match(agentSource, /Host: 127\.0\.0\.1:17654\\r\\n/);
   assert.doesNotMatch(agentSource, /Host: 127\.0\.0\.1\\r\\n/);
+  assert.match(agentSource, /inet_pton\(AF_INET, "127\.0\.0\.1"/);
+  assert.match(agentSource, /Access-Control-Allow-Origin: \*/);
+  assert.match(agentSource, /Access-Control-Allow-Private-Network: true/);
+  assert.match(agentSource, /"writeAuthorized\\":true/);
+  assert.doesNotMatch(agentSource, /Access-Control-Allow-Credentials/);
+  assert.doesNotMatch(
+    agentSource,
+    /SafeOrigin|allowedOrigins|WriteAuthorized|invalid_host|invalid_origin|origin_not_authorized/,
+  );
+  assert.match(agentSource, /if \(uri\.size\(\) > 2048\) return false/);
+  assert.match(agentSource, /queryText\.empty\(\).*queryText\.front\(\) == '&'.*queryText\.back\(\) == '&'/s);
+  assert.match(agentSource, /ValidPercentEncoding\(encodedValue\)/);
+  assert.match(agentSource, /else if \(key == "origin" && !sawOrigin\)[\s\S]*?sawOrigin = true/);
+  assert.match(agentSource, /return sawVersion && version == "1"/);
+  assert.match(agentSource, /SafeIdentifier\(clientId\).*SafeIdentifier\(requestId\)/s);
+  assert.match(agentSource, /runtime\.Queue\(JsonString\(request\.body, "target"\),[\s\S]*?JsonString\(request\.body, "code"\)/);
 });
 
 test("npm and PyPI publication precede cloud deployment", () => {
   assert.match(workflow, /npm publish dist\/npm\/\*\.tgz --access public --tag latest/);
   assert.match(workflow, /publish-cloud:[\s\S]*?needs: \[build-agent, publish-npm, publish-pypi\]/);
   assert.match(workflow, /gh release (?:upload|create)/);
+});
+
+test("GitHub Release uses reviewed versioned notes for create and recovery", () => {
+  assert.match(workflow, /notes_file="docs\/releases\/\$\{RELEASE_TAG\}\.md"/);
+  assert.match(workflow, /test -f "\$notes_file"/);
+  assert.match(workflow, /gh release edit[\s\S]*?--notes-file "\$notes_file"/);
+  assert.match(workflow, /gh release create[\s\S]*?--notes-file "\$notes_file"[\s\S]*?--verify-tag/);
+  assert.doesNotMatch(workflow, /--generate-notes/);
+});
+
+test("v0.2.3 notes are bilingual and disclose direct-file trust and upgrade behavior", () => {
+  assert.match(releaseNotes, /^<!-- release-version: 0\.2\.3 -->/);
+  assert.match(releaseNotes, /\[中文\]\(#中文\) \| \[English\]\(#english\)/);
+  for (const heading of [
+    "## 中文",
+    "### 新增功能",
+    "### 问题修复",
+    "### 兼容性与升级",
+    "## English",
+    "### New Features",
+    "### Bug Fixes",
+    "### Compatibility and Upgrade Notes",
+  ]) assert.match(releaseNotes, new RegExp(`^${heading}$`, "m"));
+  assert.match(releaseNotes, /file:\/\//);
+  assert.match(releaseNotes, /Host.*Origin.*不是授权凭据/s);
+  assert.match(releaseNotes, /升级 Windows 安装器与 Web Client\/HTML/);
+  assert.match(releaseNotes, /v0\.2\.2\.\.\.v0\.2\.3/);
 });

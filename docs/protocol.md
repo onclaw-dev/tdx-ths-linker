@@ -1,8 +1,8 @@
 # 本地 Agent 协议 v1
 
-Windows Agent 只监听 `127.0.0.1:17654`。健康检查和股票状态是无登录、无 session 的本机读取接口；浏览器写入代码前必须由用户通过自定义协议明确授权网页 Origin。
+Windows Agent 只监听 `127.0.0.1:17654`。它是当前 Windows 用户会话内开放的本机服务：任何能够访问该 loopback 地址的网页或进程都可调用读写接口，Agent 不使用 `Host` 或 `Origin` 作为授权依据。
 
-## 浏览器授权
+## 浏览器唤醒
 
 网页必须在真实用户操作中打开：
 
@@ -10,19 +10,19 @@ Windows Agent 只监听 `127.0.0.1:17654`。健康检查和股票状态是无登
 onclaw-tdx-ths://activate?v=1&origin=<网页Origin>
 ```
 
-Agent 校验完整 Origin，并将其加入当前 Agent 进程的写入授权集合。授权不会按时间过期，也不会替换已经授权的其他 Origin；Agent 退出后集合清空。允许的浏览器 Origin 为 HTTPS，以及本地开发使用的 `http://localhost[:port]`、`http://127.0.0.1[:port]`。
+自定义协议只负责启动或复用单实例 Agent。`origin` 是协议 v1 的兼容参数，可省略；Agent 检查 URI 结构和版本后忽略其值，因此 `file://` 页面传入的 `null` 也有效。未知参数、重复参数、错误版本和超长 URI 仍会被拒绝。
 
-客户端随后轮询 `GET /v1/health`，直到 `writeAuthorized` 为 `true`。当前协议不包含 nonce、session claim 或 bearer token。
+客户端随后轮询 `GET /v1/health`。兼容字段 `writeAuthorized` 对所有调用方固定为 `true`。当前协议不包含 nonce、session claim、bearer token 或 Origin 授权集合。
 
 ## 接口
 
 | 方法 | 路径 | 访问要求 | 用途 |
 | --- | --- | --- | --- |
-| `GET` | `/v1/health` | 无 | 查询协议、Agent 版本和当前 Origin 的写授权 |
+| `GET` | `/v1/health` | 无 | 查询协议和 Agent 版本；兼容字段 `writeAuthorized` 固定为 `true` |
 | `GET` | `/v1/state` | 无 | 读取 runtime 的最新状态快照 |
 | `GET` | `/v1/command-status?clientId=...&requestId=...` | 无 | 查询指定命令的派发与读回确认结果 |
 | `POST` | `/v1/initialize` | 无 | 幂等初始化 runtime |
-| `POST` | `/v1/set-code` | Origin-less 本机调用，或已授权浏览器 Origin | 提交六位股票代码 |
+| `POST` | `/v1/set-code` | 无调用方授权；校验正文参数 | 提交六位股票代码 |
 
 ### 设置代码
 
@@ -64,10 +64,11 @@ TDX 与 THS 各自使用 300 ms 最终值合并窗口：第一个请求打开窗
 
 ## 安全约束
 
-- `Host` 必须精确为 `127.0.0.1:17654`。
-- 浏览器提供的 Origin 必须满足安全格式；未授权 Origin 可读取状态但不能写入。
-- Origin-less 写入只适用于本机 CLI、Node、Electron 或 Harness 的 HTTP 调用；浏览器不能移除其自动生成的 Origin 头。
-- CORS 只反射通过格式校验的 Origin，响应禁用缓存，请求头和正文存在大小限制。
+- Agent 仅绑定 IPv4 loopback `127.0.0.1:17654`，不绑定局域网或公网地址。
+- 任意 `Host`、任意浏览器 `Origin`（包括 `null`）以及无 Origin 请求按相同协议处理；这意味着任意获浏览器许可访问 loopback 的网页都可读写本服务。
+- 浏览器响应使用无凭据的 `Access-Control-Allow-Origin: *`，并允许所需方法、`Content-Type` 与 private-network 预检；API 不启用 Cookie 或 HTTP 认证。
+- 浏览器仍可独立拒绝 Local Network Access；该权限不由 Agent 或 HTML 绕过。
+- 响应禁用缓存，请求头和正文存在大小限制；target、六位 ASCII 代码、`clientId`、`requestId`、许可确认和原生操作校验保持不变。
 - THS 写入使用进程内存命令路径，必须针对目标 THS 版本单独验证。
 
 当前 `1168` 消息兼容路径已在 THS 9.40.10.88 上完成真实切换与恢复验证。窗口选择
