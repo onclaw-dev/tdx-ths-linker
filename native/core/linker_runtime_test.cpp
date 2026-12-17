@@ -160,7 +160,9 @@ void TestCommandScheduling() {
 
   onclaw_tdx_ths::Runtime runtime(config);
   assert(runtime.Init(true).ok);
-  assert(WaitUntil([&] { return runtime.Snapshot().active; }, 100ms));
+  assert(WaitUntil(
+      [&] { return runtime.Snapshot().activityState == "warm"; }, 100ms));
+  assert(!runtime.Snapshot().active);
 
   const auto leading = runtime.Queue("tdx", "600000", "client-a", "request-1");
   assert(leading.status == "accepted");
@@ -329,7 +331,7 @@ void TestAdaptiveContinuousPolling() {
   runtime.Stop();
 }
 
-void TestPerTargetLeaseAndReadRecovery() {
+void TestSharedLeaseAndReadRecovery() {
   auto config = onclaw_tdx_ths::DefaultRuntimeConfig();
   config.pollMs = 8;
   config.idlePollMs = 70;
@@ -369,9 +371,9 @@ void TestPerTargetLeaseAndReadRecovery() {
   assert(WaitUntil([&] { return runtime.Snapshot().tdx.code == "600201"; },
                    200ms));
   const auto activeTdx = tdxPolls.load();
-  const auto idleThs = thsPolls.load();
+  const auto activeThs = thsPolls.load();
   assert(WaitUntil([&] { return tdxPolls.load() >= activeTdx + 3; }, 100ms));
-  assert(thsPolls.load() <= idleThs + 2);
+  assert(WaitUntil([&] { return thsPolls.load() >= activeThs + 3; }, 100ms));
 
   const auto readsBeforeFailure = reads.load();
   std::memcpy(pollingCode, "12A3456\0", 8);
@@ -434,7 +436,7 @@ void TestLatestGenerationOnly() {
   config.pollMs = 5;
   config.idlePollMs = 50;
   config.hotLeaseMs = 100;
-  config.burstWindowMs = 30;
+  config.burstWindowMs = 80;
   config.commandConfirmMs = 200;
   config.ths.processes = {"__onclaw_missing_ths__.exe"};
   const auto executable = ExecutableName();
@@ -464,7 +466,7 @@ void TestLatestGenerationOnly() {
              .status == "coalesced");
   assert(runtime.Queue("tdx", "600102", "latest-only", "request-3")
              .status == "coalesced");
-  std::this_thread::sleep_for(15ms);
+  std::this_thread::sleep_for(20ms);
   {
     std::lock_guard lock(observedMutex);
     assert(observed.empty());
@@ -475,7 +477,7 @@ void TestLatestGenerationOnly() {
             runtime.CommandState("latest-only", "request-3");
         return status && status->state == "confirmed";
       },
-      300ms));
+      400ms));
   {
     std::lock_guard lock(observedMutex);
     assert(observed.size() == 1);
@@ -594,10 +596,17 @@ void TestThsWriteHandleReuseAndTimeoutCleanup() {
                 {static_cast<std::uint32_t>(address - base)}, true};
   std::mutex eventMutex;
   std::vector<std::string> events;
+  std::vector<std::uintptr_t> allocations;
+  std::vector<std::uintptr_t> releases;
   config.writeSessionObserver = [&](const std::string& event) {
     std::lock_guard lock(eventMutex);
     events.push_back(event);
   };
+  config.remoteAllocationObserver =
+      [&](const std::string& event, std::uintptr_t address) {
+        std::lock_guard lock(eventMutex);
+        (event == "allocate" ? allocations : releases).push_back(address);
+      };
 
   std::memcpy(secondPollingCode, "000001\0", 7);
   onclaw_tdx_ths::Runtime runtime(config);
@@ -625,6 +634,10 @@ void TestThsWriteHandleReuseAndTimeoutCleanup() {
     std::lock_guard lock(eventMutex);
     assert(std::count(events.begin(), events.end(), "open") == 1);
     assert(std::count(events.begin(), events.end(), "reuse") >= 1);
+    assert(std::count(events.begin(), events.end(), "delayed") == 2);
+    assert(allocations.size() == 2);
+    assert(allocations[0] != allocations[1]);
+    assert(releases.empty());
   }
 
   window.SetDelay(60ms);
@@ -645,6 +658,10 @@ void TestThsWriteHandleReuseAndTimeoutCleanup() {
       100ms));
   std::this_thread::sleep_for(140ms);
   runtime.Stop();
+  {
+    std::lock_guard lock(eventMutex);
+    assert(releases.size() == allocations.size());
+  }
   assert(window.MessageCount() >= 4);
 }
 
@@ -688,6 +705,236 @@ void TestScanYieldsToPendingWrite() {
   runtime.Stop();
 }
 
+void TestUnreadableSessionIsolation() {
+  auto config = onclaw_tdx_ths::DefaultRuntimeConfig();
+  config.pollMs = 5;
+  config.idlePollMs = 40;
+  config.hotLeaseMs = 100;
+  config.scanRetryMs = 30;
+  config.discoveryRetryMinMs = 10;
+  config.discoveryRetryMaxMs = 20;
+  config.burstWindowMs = 5;
+  const auto executable = ExecutableName();
+  const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+  const auto tdxAddress = reinterpret_cast<std::uintptr_t>(pollingCode);
+  const auto thsAddress = reinterpret_cast<std::uintptr_t>(secondPollingCode);
+  config.tdx = {"tdx", {executable}, executable, "invalid-pattern",
+                {static_cast<std::uint32_t>(tdxAddress - base)}, true};
+  config.ths = {"ths", {executable}, executable, "invalid-pattern",
+                {static_cast<std::uint32_t>(thsAddress - base)}, true};
+  std::atomic<bool> failTdxReads{false};
+  std::atomic<int> thsPolls{0};
+  std::atomic<int> commands{0};
+  config.memoryReader = [&](const std::string& target, std::uintptr_t address,
+                            void* buffer, std::size_t size,
+                            std::size_t* read) {
+    if (target == "tdx" && failTdxReads.load()) {
+      *read = 0;
+      return false;
+    }
+    SIZE_T actual = 0;
+    const auto ok = ReadProcessMemory(
+        GetCurrentProcess(), reinterpret_cast<const void*>(address), buffer,
+        size, &actual) != FALSE;
+    *read = static_cast<std::size_t>(actual);
+    return ok;
+  };
+  config.pollObserver = [&](const std::string& target) {
+    if (target == "ths") ++thsPolls;
+  };
+  config.commandExecutor = [&](const std::string&, const std::string&,
+                               std::string*) {
+    ++commands;
+    return true;
+  };
+
+  std::memcpy(pollingCode, "601000\0", 7);
+  std::memcpy(secondPollingCode, "000001\0", 7);
+  onclaw_tdx_ths::Runtime runtime(config);
+  assert(runtime.Init(true).ok);
+  assert(WaitUntil(
+      [&] {
+        const auto state = runtime.Snapshot();
+        return state.tdx.available && state.ths.available;
+      },
+      300ms));
+
+  failTdxReads = true;
+  assert(WaitUntil(
+      [&] {
+        const auto state = runtime.Snapshot();
+        return !state.tdx.available &&
+               state.tdx.lastError.find("session reset") != std::string::npos;
+      },
+      300ms));
+  const auto before = thsPolls.load();
+  std::memcpy(secondPollingCode, "000002\0", 7);
+  assert(WaitUntil(
+      [&] {
+        const auto state = runtime.Snapshot();
+        return state.ths.available && state.ths.code == "000002";
+      },
+      200ms));
+  assert(thsPolls.load() > before);
+  assert(runtime.Queue("ths", "000003", "isolation", "request-1").accepted);
+  assert(WaitUntil([&] { return commands.load() == 1; }, 100ms));
+  runtime.Stop();
+}
+
+void TestReadableResolutionFailureRediscovery() {
+  auto config = onclaw_tdx_ths::DefaultRuntimeConfig();
+  config.pollMs = 5;
+  config.idlePollMs = 40;
+  config.hotLeaseMs = 100;
+  config.scanRetryMs = 30;
+  config.scanRetryMaxMs = 120;
+  config.scanWorkBudgetMs = 1000;
+  config.discoveryRetryMinMs = 10;
+  config.discoveryRetryMaxMs = 20;
+  config.burstWindowMs = 5;
+  const auto executable = ExecutableName();
+  const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+  const auto tdxAddress = reinterpret_cast<std::uintptr_t>(pollingCode);
+  const auto thsAddress = reinterpret_cast<std::uintptr_t>(secondPollingCode);
+  config.tdx = {"tdx", {executable}, executable, "invalid-pattern",
+                {static_cast<std::uint32_t>(tdxAddress - base)}, true};
+  config.ths = {"ths", {executable}, executable, "invalid-pattern",
+                {static_cast<std::uint32_t>(thsAddress - base)}, true};
+  std::atomic<int> processDiscoveries{0};
+  std::atomic<int> moduleDiscoveries{0};
+  std::atomic<int> thsPolls{0};
+  std::atomic<int> commands{0};
+  config.discoveryObserver = [&](const std::string& target,
+                                 const std::string& stage) {
+    if (target != "tdx") return;
+    if (stage == "process") ++processDiscoveries;
+    if (stage == "module") ++moduleDiscoveries;
+  };
+  config.pollObserver = [&](const std::string& target) {
+    if (target == "ths") ++thsPolls;
+  };
+  config.commandExecutor = [&](const std::string&, const std::string&,
+                               std::string*) {
+    ++commands;
+    return true;
+  };
+
+  std::memcpy(pollingCode, "601100\0", 7);
+  std::memcpy(secondPollingCode, "000101\0", 7);
+  onclaw_tdx_ths::Runtime runtime(config);
+  assert(runtime.Init(true).ok);
+  assert(WaitUntil(
+      [&] {
+        const auto state = runtime.Snapshot();
+        return state.tdx.available && state.ths.available;
+      },
+      500ms));
+  const auto initialProcessDiscoveries = processDiscoveries.load();
+  const auto initialModuleDiscoveries = moduleDiscoveries.load();
+
+  std::memcpy(pollingCode, "12A3456\0", 8);
+  assert(WaitUntil(
+      [&] {
+        const auto state = runtime.Snapshot();
+        return !state.tdx.available &&
+               state.tdx.lastError ==
+                   "address resolution failed; session reset";
+      },
+      1000ms));
+
+  const auto peerPolls = thsPolls.load();
+  std::memcpy(secondPollingCode, "000102\0", 7);
+  assert(WaitUntil(
+      [&] {
+        const auto state = runtime.Snapshot();
+        return state.ths.available && state.ths.code == "000102";
+      },
+      250ms));
+  assert(thsPolls.load() > peerPolls);
+  assert(runtime.Queue("ths", "000103", "rediscovery", "request-1").accepted);
+  assert(WaitUntil([&] { return commands.load() == 1; }, 100ms));
+
+  assert(WaitUntil(
+      [&] {
+        return processDiscoveries.load() > initialProcessDiscoveries &&
+               moduleDiscoveries.load() > initialModuleDiscoveries;
+      },
+      500ms));
+  std::memcpy(pollingCode, "601101\0", 7);
+  assert(WaitUntil(
+      [&] {
+        const auto state = runtime.Snapshot();
+        return state.tdx.available && state.tdx.code == "601101";
+      },
+      500ms));
+  runtime.Stop();
+}
+
+void TestThsPrefixedCodeNormalization() {
+  const auto executable = ExecutableName();
+  const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+  const auto slot = reinterpret_cast<std::uintptr_t>(secondPollingCode);
+  assert(slot >= base && slot - base <= UINT32_MAX);
+  constexpr std::uint32_t kFakeCodePointer = 0x12345000;
+
+  const auto run = [&](const std::string& observed, bool expectedAvailable,
+                       const std::function<void(
+                           const onclaw_tdx_ths::RuntimeState&)>& verify) {
+    auto config = onclaw_tdx_ths::DefaultRuntimeConfig();
+    config.pollMs = 5;
+    config.scanRetryMs = 20;
+    config.scanRetryMaxMs = 40;
+    config.ths = {"ths", {executable}, executable, "invalid-pattern",
+                  {static_cast<std::uint32_t>(slot - base)}, false};
+    config.tdx.processes = {"__onclaw_missing_tdx__.exe"};
+    config.memoryReader = [&](const std::string& target,
+                              std::uintptr_t address, void* buffer,
+                              std::size_t size, std::size_t* read) {
+      if (target == "ths" && address == slot && size == sizeof(std::uint32_t)) {
+        std::memcpy(buffer, &kFakeCodePointer, sizeof(kFakeCodePointer));
+        *read = sizeof(kFakeCodePointer);
+        return true;
+      }
+      if (target == "ths" && address == kFakeCodePointer) {
+        const auto copied = (std::min)(size, observed.size() + 1);
+        std::memcpy(buffer, observed.c_str(), copied);
+        *read = copied;
+        return true;
+      }
+      SIZE_T actual = 0;
+      const auto ok = ReadProcessMemory(
+          GetCurrentProcess(), reinterpret_cast<const void*>(address), buffer,
+          size, &actual) != FALSE;
+      *read = static_cast<std::size_t>(actual);
+      return ok;
+    };
+
+    onclaw_tdx_ths::Runtime runtime(config);
+    assert(runtime.Init(true).ok);
+    assert(WaitUntil(
+        [&] {
+          const auto state = runtime.Snapshot();
+          return expectedAvailable
+                     ? state.ths.available
+                     : state.ths.lastError ==
+                           "address resolution failed; session reset";
+        },
+        300ms));
+    verify(runtime.Snapshot());
+    runtime.Stop();
+  };
+
+  run("0881283", true, [](const onclaw_tdx_ths::RuntimeState& state) {
+    assert(state.ths.available);
+    assert(state.ths.code == "881283");
+    assert(state.ths.usingFallback);
+  });
+  run("1881283", false, [](const onclaw_tdx_ths::RuntimeState& state) {
+    assert(!state.ths.available);
+    assert(state.ths.code.empty());
+  });
+}
+
 void TestCommandReadbackConfirmation() {
   auto config = onclaw_tdx_ths::DefaultRuntimeConfig();
   config.pollMs = 5;
@@ -724,14 +971,15 @@ void TestCommandReadbackConfirmation() {
 }  // namespace
 
 int main() {
+  assert(onclaw_tdx_ths::DefaultRuntimeConfig().hotLeaseMs == 600000);
   std::cerr << "TestCommandScheduling\n";
   TestCommandScheduling();
   std::cerr << "TestPollingCacheAndRetry\n";
   TestPollingCacheAndRetry();
   std::cerr << "TestAdaptiveContinuousPolling\n";
   TestAdaptiveContinuousPolling();
-  std::cerr << "TestPerTargetLeaseAndReadRecovery\n";
-  TestPerTargetLeaseAndReadRecovery();
+  std::cerr << "TestSharedLeaseAndReadRecovery\n";
+  TestSharedLeaseAndReadRecovery();
   std::cerr << "TestGenerationSafeWriteWakeup\n";
   TestGenerationSafeWriteWakeup();
   std::cerr << "TestLatestGenerationOnly\n";
@@ -744,6 +992,12 @@ int main() {
   TestThsWriteHandleReuseAndTimeoutCleanup();
   std::cerr << "TestScanYieldsToPendingWrite\n";
   TestScanYieldsToPendingWrite();
+  std::cerr << "TestUnreadableSessionIsolation\n";
+  TestUnreadableSessionIsolation();
+  std::cerr << "TestReadableResolutionFailureRediscovery\n";
+  TestReadableResolutionFailureRediscovery();
+  std::cerr << "TestThsPrefixedCodeNormalization\n";
+  TestThsPrefixedCodeNormalization();
   std::cerr << "TestCommandReadbackConfirmation\n";
   TestCommandReadbackConfirmation();
   std::cerr << "done\n";

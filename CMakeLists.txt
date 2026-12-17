@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(onclaw_tdx_ths VERSION 0.2.3 LANGUAGES CXX)
+project(onclaw_tdx_ths VERSION 0.2.4 LANGUAGES CXX)
 
 if(NOT WIN32)
   message(FATAL_ERROR "onclaw-tdx-ths currently supports Windows only")
@@ -26,6 +26,7 @@ target_link_libraries(onclaw_tdx_ths_core PUBLIC user32 kernel32)
 if(ONCLAW_BUILD_AGENT)
   add_executable(onclaw-tdx-ths-agent WIN32
     native/agent/main.cpp
+    native/agent/http_transport.cpp
     native/agent/agent.rc
   )
   target_link_libraries(onclaw-tdx-ths-agent PRIVATE onclaw_tdx_ths_core ws2_32 shell32 advapi32)
@@ -43,4 +44,15 @@ if(ONCLAW_BUILD_TESTS)
   target_link_libraries(onclaw_tdx_ths_runtime_test PRIVATE onclaw_tdx_ths_core)
   target_compile_options(onclaw_tdx_ths_runtime_test PRIVATE /utf-8 /EHsc)
   add_test(NAME onclaw_tdx_ths_runtime_test COMMAND onclaw_tdx_ths_runtime_test)
+  add_executable(onclaw_tdx_ths_http_transport_test
+    native/agent/http_transport.cpp
+    native/agent/http_transport_test.cpp
+  )
+  target_include_directories(onclaw_tdx_ths_http_transport_test PRIVATE native/agent)
+  target_link_libraries(onclaw_tdx_ths_http_transport_test PRIVATE ws2_32)
+  target_compile_options(onclaw_tdx_ths_http_transport_test PRIVATE /utf-8 /EHsc)
+  target_compile_definitions(onclaw_tdx_ths_http_transport_test PRIVATE
+    WIN32_LEAN_AND_MEAN NOMINMAX)
+  add_test(NAME onclaw_tdx_ths_http_transport_test
+    COMMAND onclaw_tdx_ths_http_transport_test)
 endif()

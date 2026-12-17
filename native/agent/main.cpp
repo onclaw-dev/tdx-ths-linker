@@ -15,10 +15,11 @@
 #include <thread>
 
 #include "linker_runtime.h"
+#include "http_transport.h"
 #include "resource.h"
 
 #ifndef ONCLAW_TDX_THS_VERSION
-#define ONCLAW_TDX_THS_VERSION "0.2.3"
+#define ONCLAW_TDX_THS_VERSION "0.2.4"
 #endif
 
 namespace {
@@ -27,6 +28,7 @@ constexpr wchar_t kMutexName[] = L"Local\\OnclawTdxThsAgent";
 constexpr wchar_t kProtocol[] = L"onclaw-tdx-ths";
 constexpr unsigned short kPort = 17654;
 constexpr int kMaxRequestBytes = 32768;
+constexpr std::uint32_t kClientIoTimeoutMs = 1000;
 constexpr UINT kActivateMessage = WM_APP + 1;
 constexpr char kAgentVersion[] = ONCLAW_TDX_THS_VERSION;
 
@@ -392,22 +394,15 @@ void HttpServer(std::promise<int> startup) {
     if (selected == 0) continue;
     const auto client = accept(server, nullptr, nullptr);
     if (client == INVALID_SOCKET) continue;
-    std::string raw;
-    char buffer[4096];
-    int count = 0;
-    while (raw.size() < kMaxRequestBytes &&
-           (count = recv(client, buffer, sizeof(buffer), 0)) > 0) {
-      raw.append(buffer, count);
-      const auto headers = raw.find("\r\n\r\n");
-      if (headers == std::string::npos) continue;
-      const auto length = Lower(raw.substr(0, headers)).find("content-length:");
-      if (length == std::string::npos ||
-          raw.size() >= headers + 4 +
-                            std::strtoul(raw.c_str() + length + 15, nullptr, 10))
-        break;
+    if (!onclaw_tdx_ths::http::ConfigureClient(client, kClientIoTimeoutMs)) {
+      closesocket(client);
+      continue;
     }
+    std::string raw;
     Request request;
-    const auto response = ParseRequest(raw, &request)
+    const auto received = onclaw_tdx_ths::http::ReceiveRequest(
+        client, kMaxRequestBytes, &raw);
+    const auto response = received && ParseRequest(raw, &request)
                               ? Handle(request)
                               : Response(400, "{\"error\":\"invalid_request\"}");
     send(client, response.data(), static_cast<int>(response.size()), 0);

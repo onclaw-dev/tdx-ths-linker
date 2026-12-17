@@ -32,7 +32,8 @@ bool SixDigits(const std::string& code) {
          });
 }
 
-std::string Digits(const char* data, std::size_t size, bool fromEnd) {
+std::string Digits(const char* data, std::size_t size, bool fromEnd,
+                   bool allowThsLeadingZero = false) {
   std::vector<std::string> matches;
   for (std::size_t at = 0; at < size;) {
     if (data[at] < '0' || data[at] > '9') {
@@ -41,7 +42,12 @@ std::string Digits(const char* data, std::size_t size, bool fromEnd) {
     }
     const auto begin = at;
     while (at < size && data[at] >= '0' && data[at] <= '9') ++at;
-    if (at - begin == 6) matches.emplace_back(data + begin, 6);
+    const auto length = at - begin;
+    if (length == 6) {
+      matches.emplace_back(data + begin, 6);
+    } else if (allowThsLeadingZero && length == 7 && data[begin] == '0') {
+      matches.emplace_back(data + begin + 1, 6);
+    }
   }
   if (matches.empty()) return {};
   return fromEnd ? matches.back() : matches.front();
@@ -159,20 +165,18 @@ InitResult Runtime::Init(bool licenseAccepted) {
   }
   ResetSessions();
   const auto initializedAt = SteadyNow();
-  const auto lease = Ms(config_.hotLeaseMs == 0 ? 10000 : config_.hotLeaseMs);
   thsSession_.nextReadAt = initializedAt;
   tdxSession_.nextReadAt = initializedAt;
-  thsSession_.activeUntil = initializedAt + lease;
-  tdxSession_.activeUntil = initializedAt + lease;
+  activeUntil_ = initializedAt;
   {
     std::lock_guard lock(mutex_);
     state_ = RuntimeState{};
     state_.licenseState = licenseAccepted ? "accepted" : "unaccepted";
     state_.initialized = licenseAccepted;
-    state_.active = licenseAccepted;
-    state_.lastActivityAt = licenseAccepted ? TickNow() : 0;
+    state_.active = false;
+    state_.lastActivityAt = 0;
     state_.runtimeHealth = licenseAccepted ? "initializing" : "unavailable";
-    state_.activityState = licenseAccepted ? "hot" : "cold";
+    state_.activityState = licenseAccepted ? "warm" : "cold";
     state_.stale = true;
     state_.message = licenseAccepted
                          ? "onclaw-tdx-ths runtime initialized"
@@ -293,11 +297,11 @@ CommandResult Runtime::Queue(const std::string& target,
           status == "accepted" ? "command queued" : "latest command retained"};
 }
 
-void Runtime::ActivateTarget(const std::string& target, TimePoint now) {
-  auto& session = Session(target);
-  session.activeUntil =
-      now + Ms(config_.hotLeaseMs == 0 ? 10000 : config_.hotLeaseMs);
-  session.nextReadAt = now;
+void Runtime::ActivateLink(TimePoint now) {
+  activeUntil_ =
+      now + Ms(config_.hotLeaseMs == 0 ? 600000 : config_.hotLeaseMs);
+  thsSession_.nextReadAt = (std::min)(thsSession_.nextReadAt, now);
+  tdxSession_.nextReadAt = (std::min)(tdxSession_.nextReadAt, now);
   {
     std::lock_guard lock(mutex_);
     state_.lastActivityAt = TickNow();
@@ -428,7 +432,7 @@ void Runtime::ProcessCommands(const RuntimeConfig& config) {
     }
   }
   for (const auto& command : pending) {
-    ActivateTarget(command.target, SteadyNow());
+    ActivateLink(SteadyNow());
     CommandStatus status{command.target, command.code, command.clientId,
                          command.requestId, "dispatching"};
     status.queuedAt = TickNow();
@@ -483,20 +487,44 @@ Runtime::EndpointSession& Runtime::Session(const std::string& target) {
   return target == "ths" ? thsSession_ : tdxSession_;
 }
 
-void Runtime::ResetSession(EndpointSession* session, bool preserveSchedule) {
+void Runtime::ResetSession(EndpointSession* session, bool preserveSchedule,
+                           bool preserveResolveBackoff) {
   const auto nextReadAt = session->nextReadAt;
-  const auto activeUntil = session->activeUntil;
+  const auto resolveDelayMs = session->resolveDelayMs;
   CloseSessionHandle(session);
   *session = {};
   if (preserveSchedule) {
     session->nextReadAt = nextReadAt;
-    session->activeUntil = activeUntil;
+  }
+  if (preserveResolveBackoff) {
+    session->resolveDelayMs = resolveDelayMs;
   }
 }
 
 void Runtime::CloseSessionHandle(EndpointSession* session) {
   if (session->process) CloseHandle(static_cast<HANDLE>(session->process));
   session->process = nullptr;
+}
+
+bool Runtime::RefreshReadHandle(EndpointSession* session,
+                                const EndpointConfig& endpoint) {
+  if (!session->pid || !session->creationTime) return false;
+  const auto current = static_cast<HANDLE>(session->process);
+  if (current && WaitForSingleObject(current, 0) == WAIT_TIMEOUT) {
+    const auto identity = ProcessIdentity(endpoint.name, current);
+    if (identity != 0 && identity != session->creationTime) return false;
+  }
+  const auto refreshed = OpenProcess(
+      PROCESS_VM_READ | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE,
+      session->pid);
+  if (!refreshed ||
+      ProcessIdentity(endpoint.name, refreshed) != session->creationTime) {
+    if (refreshed) CloseHandle(refreshed);
+    return false;
+  }
+  CloseSessionHandle(session);
+  session->process = refreshed;
+  return true;
 }
 
 void Runtime::ResetWriteSession() {
@@ -514,18 +542,25 @@ void Runtime::ResetScan(EndpointSession* session) {
   session->scanSections.clear();
   session->scanSectionIndex = 0;
   session->scanOffset = 0;
+  session->scanMemoryReadable = false;
 }
 
 void Runtime::ResetSessions() {
   ResetSession(&thsSession_, false);
   ResetSession(&tdxSession_, false);
   ResetWriteSession();
+  activeUntil_ = {};
   while (!deferredAllocations_.empty()) {
     const auto allocation = deferredAllocations_.front();
     deferredAllocations_.pop_front();
-    if (allocation.process && allocation.address)
+    if (allocation.process && allocation.address) {
       VirtualFreeEx(static_cast<HANDLE>(allocation.process), allocation.address,
                     0, MEM_RELEASE);
+      if (config_.remoteAllocationObserver)
+        config_.remoteAllocationObserver(
+            "release",
+            reinterpret_cast<std::uintptr_t>(allocation.address));
+    }
     if (allocation.process) CloseHandle(static_cast<HANDLE>(allocation.process));
   }
 }
@@ -542,7 +577,7 @@ void Runtime::Poll(const RuntimeConfig& runtime,
       session.nextReadAt = now + Ms(1);
       return;
     }
-    const auto interval = now < session.activeUntil
+    const auto interval = now < activeUntil_
                               ? (runtime.pollMs == 0 ? 300u : runtime.pollMs)
                               : (runtime.idlePollMs == 0 ? 10000u
                                                          : runtime.idlePollMs);
@@ -584,7 +619,11 @@ void Runtime::Poll(const RuntimeConfig& runtime,
         ResetSession(&session);
       }
     }
-    if (!pid) pid = FindProcess(endpointConfig.processes);
+    if (!pid) {
+      if (runtime.discoveryObserver)
+        runtime.discoveryObserver(endpointConfig.name, "process");
+      pid = FindProcess(endpointConfig.processes);
+    }
     if (!pid) {
       session.discoveryDelayMs = session.discoveryDelayMs == 0
           ? (runtime.discoveryRetryMinMs == 0 ? 250 : runtime.discoveryRetryMinMs)
@@ -597,6 +636,8 @@ void Runtime::Poll(const RuntimeConfig& runtime,
       return;
     }
     DWORD size = 0;
+    if (runtime.discoveryObserver)
+      runtime.discoveryObserver(endpointConfig.name, "module");
     const auto base = FindModule(pid, endpointConfig.moduleName, &size);
     if (!base || !size) {
       session.nextDiscoveryAt = steadyNow + Ms(runtime.discoveryRetryMinMs == 0
@@ -650,22 +691,31 @@ void Runtime::Poll(const RuntimeConfig& runtime,
   const auto now = TickNow();
   if (endpoint.lastOffset && session.signatureAddress != 0 &&
       steadyNow >= session.nextSignatureAt) {
-    std::vector<std::uint8_t> current(session.signatureBytes.size());
-    SIZE_T signatureRead = 0;
-    bool valid = ReadProcessMemory(
-                     static_cast<HANDLE>(session.process),
-                     reinterpret_cast<const void*>(session.signatureAddress),
-                     current.data(), current.size(), &signatureRead) &&
-                 signatureRead == current.size();
+    const auto readSignature = [&] {
+      std::vector<std::uint8_t> bytes(session.signatureBytes.size());
+      std::size_t signatureRead = 0;
+      const bool read = ReadMemory(endpointConfig.name, session.process,
+                                   session.signatureAddress, bytes.data(),
+                                   bytes.size(), &signatureRead) &&
+                        signatureRead == bytes.size();
+      return std::make_pair(read, std::move(bytes));
+    };
+    auto signature = readSignature();
+    if (!signature.first) signature = readSignature();
+    if (!signature.first) {
+      if (RefreshReadHandle(&session, endpointConfig)) {
+        signature = readSignature();
+        if (!signature.first) signature = readSignature();
+      }
+    }
+    bool valid = signature.first;
+    const auto& current = signature.second;
     for (std::size_t i = 0; valid && i < current.size(); ++i) {
       if (session.signatureMask[i] && current[i] != session.signatureBytes[i])
         valid = false;
     }
     session.nextSignatureAt = steadyNow + Ms(30000);
     if (!valid) {
-      endpoint.lastOffset = 0;
-      endpoint.lastError = "cached pattern signature changed";
-      session.nextResolveAt = steadyNow;
       session.signatureAddress = 0;
       session.signatureBytes.clear();
       session.signatureMask.clear();
@@ -680,6 +730,38 @@ void Runtime::Poll(const RuntimeConfig& runtime,
       endpoint.health = "initializing";
       endpoint.available = false;
       endpoint.lastError = "target address resolution in progress";
+      StoreEndpoint(endpoint);
+      scheduleNext();
+      return;
+    }
+    if (!endpoint.lastOffset &&
+        endpoint.lastError == "target module memory unreadable") {
+      ResetSession(&session);
+      if (endpointConfig.name == "ths") ResetWriteSession();
+      session.nextDiscoveryAt =
+          SteadyNow() + Ms(runtime.discoveryRetryMinMs == 0
+                               ? 250
+                               : runtime.discoveryRetryMinMs);
+      SetUnavailable(endpointConfig.name,
+                     "target module memory unreadable; session reset");
+      scheduleNext();
+      return;
+    }
+    if (!endpoint.lastOffset &&
+        endpoint.lastError == "dynamic scan and fallback validation failed") {
+      const auto nextDelay = session.resolveDelayMs == 0
+                                 ? scanRetry
+                                 : (std::min)(session.resolveDelayMs * 2,
+                                              runtime.scanRetryMaxMs == 0
+                                                  ? 60000u
+                                                  : runtime.scanRetryMaxMs);
+      ResetSession(&session, true, true);
+      session.resolveDelayMs = nextDelay;
+      session.nextDiscoveryAt = SteadyNow() + Ms(nextDelay);
+      endpoint.available = false;
+      endpoint.health = "unavailable";
+      endpoint.lastError = "address resolution failed; session reset";
+      endpoint.pid = 0;
       StoreEndpoint(endpoint);
       scheduleNext();
       return;
@@ -702,38 +784,17 @@ void Runtime::Poll(const RuntimeConfig& runtime,
     endpoint.updatedAt = now;
     session.nextResolveAt = {};
     session.resolveDelayMs = 0;
-    if (changed) ActivateTarget(endpointConfig.name, steadyNow);
+    if (changed) ActivateLink(steadyNow);
   } else {
     const bool cachedReadFailed = endpoint.lastOffset != 0;
     if (cachedReadFailed) {
-      const auto handle = static_cast<HANDLE>(session.process);
-      const auto creationTime =
-          handle ? ProcessIdentity(endpointConfig.name, handle) : 0;
-      const bool sameProcess =
-          handle && WaitForSingleObject(handle, 0) == WAIT_TIMEOUT &&
-          creationTime != 0 && creationTime == session.creationTime;
-      if (!sameProcess) {
+      if (!RefreshReadHandle(&session, endpointConfig)) {
         ResetSession(&session);
         if (endpointConfig.name == "ths") ResetWriteSession();
         SetUnavailable(endpointConfig.name, "target process identity changed");
         scheduleNext();
         return;
       }
-      CloseSessionHandle(&session);
-      const auto refreshed = OpenProcess(
-          PROCESS_VM_READ | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
-          FALSE, session.pid);
-      if (!refreshed ||
-          ProcessIdentity(endpointConfig.name, refreshed) !=
-              session.creationTime) {
-        if (refreshed) CloseHandle(refreshed);
-        ResetSession(&session);
-        if (endpointConfig.name == "ths") ResetWriteSession();
-        SetUnavailable(endpointConfig.name, "failed to refresh target read handle");
-        scheduleNext();
-        return;
-      }
-      session.process = refreshed;
       endpoint.lastOffset = 0;
       endpoint.usingFallback = false;
       session.signatureAddress = 0;
@@ -766,7 +827,6 @@ bool Runtime::ResolveOffset(void* rawProcess, std::uint32_t pid,
   auto& session = Session(config.name);
   endpoint->pid = pid;
   endpoint->directRead = config.directRead;
-  const auto process = static_cast<HANDLE>(rawProcess);
   if (!session.scanInProgress) {
     ResetScan(&session);
     session.scanInProgress = true;
@@ -785,10 +845,11 @@ bool Runtime::ResolveOffset(void* rawProcess, std::uint32_t pid,
       }
     }
     std::vector<std::uint8_t> headers(16384);
-    SIZE_T headerRead = 0;
+    std::size_t headerRead = 0;
     if (!session.scanPattern.empty() &&
-        ReadProcessMemory(process, reinterpret_cast<const void*>(base),
-                          headers.data(), headers.size(), &headerRead)) {
+        ReadMemory(config.name, rawProcess, base, headers.data(),
+                   headers.size(), &headerRead)) {
+      session.scanMemoryReadable = true;
       headers.resize(headerRead);
       if (headers.size() >= sizeof(IMAGE_DOS_HEADER)) {
         const auto* dos =
@@ -883,12 +944,11 @@ bool Runtime::ResolveOffset(void* rawProcess, std::uint32_t pid,
     const auto wanted = (std::min)(
         kChunk + pattern.size(), section.size - session.scanOffset);
     std::vector<std::uint8_t> data(wanted);
-    SIZE_T read = 0;
-    if (ReadProcessMemory(
-            process,
-            reinterpret_cast<const void*>(base + section.rva +
-                                          session.scanOffset),
-            data.data(), data.size(), &read)) {
+    std::size_t read = 0;
+    if (ReadMemory(config.name, rawProcess,
+                   base + section.rva + session.scanOffset, data.data(),
+                   data.size(), &read)) {
+      session.scanMemoryReadable = true;
       data.resize(read);
       if (scanBlock(base + section.rva + session.scanOffset, data)) {
         ResetScan(&session);
@@ -916,7 +976,10 @@ bool Runtime::ResolveOffset(void* rawProcess, std::uint32_t pid,
     }
   }
   endpoint->lastOffset = 0;
-  endpoint->lastError = "dynamic scan and fallback validation failed";
+  const bool memoryReadable = session.scanMemoryReadable;
+  endpoint->lastError = memoryReadable
+                            ? "dynamic scan and fallback validation failed"
+                            : "target module memory unreadable";
   session.signatureAddress = 0;
   session.signatureBytes.clear();
   session.signatureMask.clear();
@@ -928,32 +991,44 @@ std::string Runtime::ReadCode(void* rawProcess, std::uintptr_t base,
                               const EndpointConfig& config,
                               const EndpointState& endpoint) {
   if (config_.readObserver) config_.readObserver(config.name);
-  const auto process = static_cast<HANDLE>(rawProcess);
   char buffer[16]{};
-  SIZE_T read = 0;
+  std::size_t read = 0;
   if (endpoint.directRead) {
-    return ReadProcessMemory(
-               process,
-               reinterpret_cast<const void*>(base + endpoint.lastOffset),
-               buffer, sizeof(buffer), &read)
+    return ReadMemory(config.name, rawProcess, base + endpoint.lastOffset,
+                      buffer, sizeof(buffer), &read)
                ? Digits(buffer, read, true)
                : "";
   }
   std::uint32_t pointer = 0;
-  if (!ReadProcessMemory(
-          process,
-          reinterpret_cast<const void*>(base + endpoint.lastOffset), &pointer,
-          sizeof(pointer), &read) ||
+  if (!ReadMemory(config.name, rawProcess, base + endpoint.lastOffset,
+                  &pointer, sizeof(pointer), &read) ||
       !pointer) {
     return "";
   }
-  if (!ReadProcessMemory(
-          process,
-          reinterpret_cast<const void*>(static_cast<std::uintptr_t>(pointer)),
-          buffer, sizeof(buffer), &read)) {
+  if (!ReadMemory(config.name, rawProcess,
+                  static_cast<std::uintptr_t>(pointer), buffer,
+                  sizeof(buffer), &read)) {
     return "";
   }
-  return Digits(buffer, read, config.name == "tdx");
+  return Digits(buffer, read, config.name == "tdx", config.name == "ths");
+}
+
+bool Runtime::ReadMemory(const std::string& target, void* rawProcess,
+                         std::uintptr_t address, void* buffer,
+                         std::size_t size, std::size_t* read) {
+  bool ok = false;
+  if (config_.memoryReader) {
+    ok = config_.memoryReader(target, address, buffer, size, read);
+  } else {
+    SIZE_T actual = 0;
+    ok = ReadProcessMemory(static_cast<HANDLE>(rawProcess),
+                           reinterpret_cast<const void*>(address), buffer,
+                           size, &actual) != FALSE;
+    *read = static_cast<std::size_t>(actual);
+  }
+  auto& session = Session(target);
+  if (ok && session.scanInProgress) session.scanMemoryReadable = true;
+  return ok;
 }
 
 void* Runtime::FindMainWindow(std::uint32_t pid) {
@@ -1033,7 +1108,7 @@ bool Runtime::ExecuteThsAttempt(std::uint32_t timeoutMs,
                                 const std::string& code,
                                 std::string* error,
                                 std::uint32_t* win32Error) {
-  if (deferredAllocations_.size() >= 16) {
+  if (deferredAllocations_.size() >= 32) {
     *error = "ths deferred command cleanup queue is full";
     return false;
   }
@@ -1050,13 +1125,21 @@ bool Runtime::ExecuteThsAttempt(std::uint32_t timeoutMs,
   payload.push_back(0);
   const auto remote = VirtualAllocEx(process, nullptr, payload.size(),
                                      MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+  if (remote && config_.remoteAllocationObserver)
+    config_.remoteAllocationObserver(
+        "allocate", reinterpret_cast<std::uintptr_t>(remote));
   SIZE_T written = 0;
   if (!remote ||
       !WriteProcessMemory(process, remote, payload.data(), payload.size(),
                           &written)) {
     *win32Error = GetLastError();
     *error = "failed to allocate or write ths command";
-    if (remote) VirtualFreeEx(process, remote, 0, MEM_RELEASE);
+    if (remote) {
+      VirtualFreeEx(process, remote, 0, MEM_RELEASE);
+      if (config_.remoteAllocationObserver)
+        config_.remoteAllocationObserver(
+            "release", reinterpret_cast<std::uintptr_t>(remote));
+    }
     return false;
   }
   DWORD windowPid = 0;
@@ -1064,6 +1147,9 @@ bool Runtime::ExecuteThsAttempt(std::uint32_t timeoutMs,
   if (!IsWindow(window) || windowPid != thsWriteSession_.pid) {
     *error = "ths compatible top-level window changed before dispatch";
     VirtualFreeEx(process, remote, 0, MEM_RELEASE);
+    if (config_.remoteAllocationObserver)
+      config_.remoteAllocationObserver(
+          "release", reinterpret_cast<std::uintptr_t>(remote));
     return false;
   }
   DWORD_PTR ignored = 0;
@@ -1078,7 +1164,18 @@ bool Runtime::ExecuteThsAttempt(std::uint32_t timeoutMs,
     thsWriteSession_ = {};
     return false;
   }
-  VirtualFreeEx(process, remote, 0, MEM_RELEASE);
+  HANDLE cleanupProcess = nullptr;
+  if (DuplicateHandle(GetCurrentProcess(), process, GetCurrentProcess(),
+                      &cleanupProcess, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+    deferredAllocations_.push_back(
+        {cleanupProcess, remote, SteadyNow() + Ms(5000)});
+  } else {
+    deferredAllocations_.push_back(
+        {process, remote, SteadyNow() + Ms(5000)});
+    thsWriteSession_ = {};
+  }
+  if (config_.writeSessionObserver)
+    config_.writeSessionObserver("delayed");
   return true;
 }
 
@@ -1203,14 +1300,16 @@ void Runtime::CleanupDeferredAllocations(TimePoint now) {
       continue;
     }
     VirtualFreeEx(process, at->address, 0, MEM_RELEASE);
+    if (config_.remoteAllocationObserver)
+      config_.remoteAllocationObserver(
+          "release", reinterpret_cast<std::uintptr_t>(at->address));
     CloseHandle(process);
     at = deferredAllocations_.erase(at);
   }
 }
 
 void Runtime::UpdateActivity(TimePoint now) {
-  const bool active = now < thsSession_.activeUntil ||
-                      now < tdxSession_.activeUntil;
+  const bool active = now < activeUntil_;
   std::lock_guard lock(mutex_);
   if (!state_.initialized) return;
   state_.active = active;

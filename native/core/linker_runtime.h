@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -32,7 +33,7 @@ struct RuntimeConfig {
   std::uint32_t scanRetryMs = 4000;
   std::uint32_t commandTimeoutMs = 1500;
   std::uint32_t burstWindowMs = 300;
-  std::uint32_t hotLeaseMs = 10000;
+  std::uint32_t hotLeaseMs = 600000;
   std::uint32_t stateFreshnessMs = 500;
   std::uint32_t discoveryRetryMinMs = 250;
   std::uint32_t discoveryRetryMaxMs = 2000;
@@ -47,7 +48,14 @@ struct RuntimeConfig {
       thsAttemptExecutor;
   std::function<void(const std::string&)> pollObserver;
   std::function<void(const std::string&)> readObserver;
+  std::function<void(const std::string&, const std::string&)>
+      discoveryObserver;
   std::function<void(const std::string&)> writeSessionObserver;
+  std::function<void(const std::string&, std::uintptr_t)>
+      remoteAllocationObserver;
+  std::function<bool(const std::string&, std::uintptr_t, void*, std::size_t,
+                     std::size_t*)>
+      memoryReader;
   std::function<std::uint64_t(const std::string&, std::uint64_t)>
       processIdentity;
   std::function<std::chrono::steady_clock::time_point()> steadyNow;
@@ -174,8 +182,8 @@ class Runtime {
     TimePoint nextDiscoveryAt{};
     TimePoint nextResolveAt{};
     TimePoint nextReadAt{};
-    TimePoint activeUntil{};
     bool scanInProgress = false;
+    bool scanMemoryReadable = false;
     std::vector<int> scanPattern;
     struct ScanSection {
       std::uint32_t rva = 0;
@@ -203,15 +211,18 @@ class Runtime {
                                 void* process) const;
   void Loop();
   void ProcessCommands(const RuntimeConfig& config);
-  void ActivateTarget(const std::string& target, TimePoint now);
+  void ActivateLink(TimePoint now);
   void PromoteDueLocked(CommandLane* lane, TimePoint now);
   CommandLane& Lane(const std::string& target);
   EndpointSession& Session(const std::string& target);
-  void ResetSession(EndpointSession* session, bool preserveSchedule = true);
+  void ResetSession(EndpointSession* session, bool preserveSchedule = true,
+                    bool preserveResolveBackoff = false);
   void CloseSessionHandle(EndpointSession* session);
   void ResetWriteSession();
   void ResetScan(EndpointSession* session);
   void ResetSessions();
+  bool RefreshReadHandle(EndpointSession* session,
+                         const EndpointConfig& endpoint);
   void Poll(const RuntimeConfig& config, const EndpointConfig& endpoint);
   bool ResolveOffset(void* process, std::uint32_t pid, std::uintptr_t base,
                      std::uint32_t size, const RuntimeConfig& runtime,
@@ -219,6 +230,9 @@ class Runtime {
   std::string ReadCode(void* process, std::uintptr_t base,
                        const EndpointConfig& config,
                        const EndpointState& state);
+  bool ReadMemory(const std::string& target, void* process,
+                  std::uintptr_t address, void* buffer, std::size_t size,
+                  std::size_t* read);
   bool ExecuteThs(std::uint32_t timeoutMs, const std::string& code,
                   std::string* error, std::uint32_t* win32Error);
   bool ExecuteThsAttempt(std::uint32_t timeoutMs, const std::string& code,
@@ -248,6 +262,7 @@ class Runtime {
   CommandLane tdxCommands_;
   EndpointSession thsSession_;
   EndpointSession tdxSession_;
+  TimePoint activeUntil_{};
   WriteSession thsWriteSession_;
   std::deque<std::string> recentRequestOrder_;
   std::unordered_set<std::string> recentRequests_;

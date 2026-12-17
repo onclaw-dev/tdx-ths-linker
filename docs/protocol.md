@@ -52,24 +52,27 @@ TDX 与 THS 各自使用 300 ms 最终值合并窗口：第一个请求打开窗
 ### 状态与活跃度
 
 状态包含兼容字段 `active`、`lastActivityAt`、`activityState`、`stateGeneration`、
-`stale`、`refreshedAt`。`active=true` 或 `activityState=hot` 表示至少一个目标按
+`stale`、`refreshedAt`。`active=true` 或 `activityState=hot` 表示共享 10 分钟活跃期限仍有效，TDX 与 THS 均按
 300 ms 高频读取；`activityState=warm` 表示 Agent 已初始化并按 10 s 周期持续低频
 读取。低频轮询永不因活跃期限结束而停止。状态读取、`/v1/health` 和无效请求不会
-续期；目标代码变化、从不可读恢复以及消费非空待设置代码会重置对应目标的活跃期限。
+续期；任意目标代码变化、从不可读恢复以及消费非空待设置代码都会重置双端共享的 10 分钟活跃期限。
 
-`lastScanAt` 只在开始实际地址解析时更新。缓存地址读取失败会立即重试一次；再次失败
-后验证 PID 与进程创建时间，同一进程重新解析地址，进程变化则重新发现。完整解析失败
-按 4–60 s 退避，不会随 300 ms 轮询反复全扫描。整体 `ready` 要求 TDX/THS 两端均
+`lastScanAt` 只在开始实际地址解析时更新。缓存地址或签名读取失败会立即重试一次；再次失败
+后验证 PID 与进程创建时间并刷新读句柄，同一进程先重新解析地址，进程变化则重新发现。若完整解析仍无法读取模块内存或找不到有效地址，会关闭该端完整读 session，并按 4–60 s 退避重新搜索进程、枚举模块和打开句柄；即使 PID 未变化也不复用旧模块状态，且不会阻塞另一端或随 300 ms 轮询反复全扫描。整体 `ready` 要求 TDX/THS 两端均
 可靠，单端可用为 `degraded`，两端均不可用为 `unavailable`。
+
+THS 某些板块代码在内部读取缓冲区中表示为 `0dddddd`，例如 `881283` 表示为 `0881283`。Agent 仅对 THS 读取移除这一位前导 `0`；其他七位数字串、TDX 七位数字串以及非六位公共设置参数仍会被拒绝。
 
 ## 安全约束
 
 - Agent 仅绑定 IPv4 loopback `127.0.0.1:17654`，不绑定局域网或公网地址。
+- 已接受连接使用有限的接收和发送期限；不完整请求或不读取响应的客户端到期后会被关闭，后续请求无需重启 Agent。
 - 任意 `Host`、任意浏览器 `Origin`（包括 `null`）以及无 Origin 请求按相同协议处理；这意味着任意获浏览器许可访问 loopback 的网页都可读写本服务。
 - 浏览器响应使用无凭据的 `Access-Control-Allow-Origin: *`，并允许所需方法、`Content-Type` 与 private-network 预检；API 不启用 Cookie 或 HTTP 认证。
 - 浏览器仍可独立拒绝 Local Network Access；该权限不由 Agent 或 HTML 绕过。
 - 响应禁用缓存，请求头和正文存在大小限制；target、六位 ASCII 代码、`clientId`、`requestId`、许可确认和原生操作校验保持不变。
 - THS 写入使用进程内存命令路径，必须针对目标 THS 版本单独验证。
+- THS 命令的远程 payload 地址按尝试隔离且不复用；成功消息也经过短暂有界延迟后清理，避免接收方异步消费期间发生提前释放。
 
 当前 `1168` 消息兼容路径已在 THS 9.40.10.88 上完成真实切换与恢复验证。窗口选择
 只接受目标 PID 下唯一的可见、无 owner、非 toolwindow 且具有类名和标题的顶层窗口；
