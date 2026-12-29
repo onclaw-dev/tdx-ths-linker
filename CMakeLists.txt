@@ -27,6 +27,11 @@ add_library(onclaw_tdx_ths_core STATIC
 )
 target_include_directories(onclaw_tdx_ths_core PUBLIC native/core)
 target_compile_definitions(onclaw_tdx_ths_core PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+# In C++17, the C++/WinRT headers exposed by sectors.h include <experimental/coroutine>.
+# MSVC 14.52 requires this opt-in until we can use standard C++20 coroutines.
+target_compile_definitions(onclaw_tdx_ths_core PUBLIC
+  $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS>
+)
 target_compile_options(onclaw_tdx_ths_core PRIVATE /utf-8 /EHsc)
 target_link_libraries(onclaw_tdx_ths_core PUBLIC user32 kernel32 windowsapp winhttp)
 
