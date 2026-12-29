@@ -4,6 +4,7 @@ release/
 openspec/
 .codex/
 node_modules/
+/packages/client/README.md
 .pytest_cache/
 *.log
 *.pdb

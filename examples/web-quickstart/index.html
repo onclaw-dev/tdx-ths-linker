@@ -152,7 +152,7 @@
               <span class="step-number">1</span>
               <h3>安装联动组件</h3>
               <p>下载并运行 Windows 安装包，完成自定义协议注册。</p>
-              <a id="installer" class="button button-primary" href="http://onclaw.cc/linker/onclaw-tdx-ths-setup-win-x64.exe">下载 Windows 联动组件</a>
+              <a id="installer" class="button button-primary" href="https://github.com/onclaw-dev/tdx-ths-linker/releases/latest/download/onclaw-tdx-ths-setup-win-x64.exe">下载 Windows 联动组件</a>
             </article>
             <article class="step">
               <span class="step-number">2</span>
@@ -169,13 +169,13 @@
       </section>
 
       <section class="card" aria-labelledby="manual-title">
-        <div class="card-head"><div><p class="eyebrow">Manual control</p><h2 id="manual-title">读取与设置代码</h2><p class="card-description">连接成功后，可分别设置并确认两个客户端。</p></div></div>
+        <div class="card-head"><div><p class="eyebrow">Manual control</p><h2 id="manual-title">读取与设置代码</h2><p class="card-description">连接成功后，可分别向两个客户端提交代码。</p></div></div>
         <div class="card-body">
           <div class="control-grid">
             <div class="field"><label for="code">六位股票代码</label><input id="code" type="text" inputmode="numeric" autocomplete="off" maxlength="6" value="600825"></div>
             <div class="button-row">
-              <button id="set-tdx" class="button button-secondary" disabled>设置并确认 TDX</button>
-              <button id="set-ths" class="button button-secondary" disabled>设置并确认 THS</button>
+              <button id="set-tdx" class="button button-secondary" disabled>提交 TDX</button>
+              <button id="set-ths" class="button button-secondary" disabled>提交 THS</button>
               <button id="read" class="button button-quiet" disabled>读取当前状态</button>
             </div>
           </div>
@@ -202,9 +202,9 @@
   </div>
 
   <script type="module">
-    import { createStockLinkRuntime, createWebLinker } from "https://cdn.jsdelivr.net/npm/tdx-ths-linker@0.2.4/dist/index.mjs";
+    import { createStockLinkRuntime, createWebLinker } from "https://cdn.jsdelivr.net/npm/tdx-ths-linker@0.2.5/dist/index.mjs";
 
-    const INSTALLER_URL = "http://onclaw.cc/linker/onclaw-tdx-ths-setup-win-x64.exe";
+    const INSTALLER_URL = "https://github.com/onclaw-dev/tdx-ths-linker/releases/latest/download/onclaw-tdx-ths-setup-win-x64.exe";
     const byId = (id) => document.getElementById(id);
     const web = createWebLinker({ installerUrl: INSTALLER_URL });
     let runtime;
@@ -266,24 +266,17 @@
       catch (error) { setConnection(String(error), "danger"); }
     });
 
-    const setAndConfirm = async (target) => {
+    const submitCode = async (target) => {
       const code = byId("code").value.trim();
       if (!/^\d{6}$/.test(code)) { setConnection("请输入六位股票代码", "danger"); return; }
-      setConnection(`正在设置并确认 ${target.toUpperCase()}…`, "working");
+      setConnection(`正在提交至 ${target.toUpperCase()}…`, "working");
       const command = await web.client.setCode(target, code);
       if (!command.accepted) throw new Error(`${target.toUpperCase()} 拒绝设置：${command.message}`);
-      const deadline = Date.now() + 10_000;
-      while (Date.now() < deadline) {
-        const state = await web.client.getState();
-        renderState(state);
-        if (state[target].code === code) { setConnection(`${target.toUpperCase()} 已确认切换至 ${code}`, "success"); return; }
-        await new Promise((resolve) => setTimeout(resolve, 250));
-      }
-      throw new Error(`${target.toUpperCase()} 在超时前未返回目标代码`);
+      setConnection(`${target.toUpperCase()} 已接受 ${code} 的切换请求`, "success");
     };
 
-    byId("set-tdx").addEventListener("click", () => setAndConfirm("tdx").catch((error) => setConnection(String(error), "danger")));
-    byId("set-ths").addEventListener("click", () => setAndConfirm("ths").catch((error) => setConnection(String(error), "danger")));
+    byId("set-tdx").addEventListener("click", () => submitCode("tdx").catch((error) => setConnection(String(error), "danger")));
+    byId("set-ths").addEventListener("click", () => submitCode("ths").catch((error) => setConnection(String(error), "danger")));
     byId("mode").addEventListener("change", () => runtime?.setMode(byId("mode").value));
     byId("start").addEventListener("click", () => { runtime?.start(); setConnection("自动轮询已启动", "success"); });
     byId("stop").addEventListener("click", () => { runtime?.stop(); setConnection("自动轮询已停止", "neutral"); });

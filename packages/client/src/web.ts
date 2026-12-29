@@ -172,7 +172,7 @@ export function createWebLinker(options: WebLinkerOptions = {}): WebLinker {
   });
 
   const connect = (connectOptions: WebLinkerConnectOptions): Promise<WebLinkerConnectionResult> => {
-    if (!environment.ok) {
+    if (environment.status !== "supported") {
       return Promise.resolve({ ok: false, status: environment.status, message: environment.message });
     }
     if (!connectOptions.licenseAccepted) {

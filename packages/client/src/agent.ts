@@ -1,7 +1,6 @@
 import type {
   LinkerConnectionResult,
   LinkerCommandResult,
-  LinkerCommandStatus,
   LinkerPreparedConnection,
   LinkerTarget,
   OnclawClient,
@@ -67,11 +66,16 @@ export function createAgentClient(options: AgentClientOptions = {}): OnclawClien
       body: JSON.stringify({ target, code, clientId, requestId: `request-${identifier()}` }),
     });
 
-  const getCommandStatus = (caller: string, requestId: string): Promise<LinkerCommandStatus> =>
-    call(`/v1/command-status?clientId=${encodeURIComponent(caller)}&requestId=${encodeURIComponent(requestId)}`,
-      { method: "GET" });
+  const sector = <T>(action: string, fields: object): Promise<T> =>
+    call("/v1/sector", { method: "POST", body: JSON.stringify({ ...fields, action }) });
 
   return {
+    listSectors: (target) => sector("list", {target}),
+    getSector: (input) => sector("get", input),
+    createSector: (input) => sector("create", input),
+    renameSector: (input) => sector("rename", input),
+    deleteSector: (input) => sector("delete", input),
+    updateSector: (input) => sector("update", input),
     transport: "agent",
     ...(origin ? {
       prepareConnection,
@@ -118,19 +122,5 @@ export function createAgentClient(options: AgentClientOptions = {}): OnclawClien
       }),
     getState: () => call("/v1/state", { method: "GET" }),
     setCode,
-    getCommandStatus,
-    setCodeAndWait: async (target, code, timeoutMs = 10_000) => {
-      const submitted = await setCode(target, code);
-      if (!submitted.accepted) throw new Error(submitted.message || submitted.status);
-      const deadline = Date.now() + timeoutMs;
-      while (Date.now() <= deadline) {
-        const status = await getCommandStatus(submitted.clientId, submitted.requestId);
-        if (status.state === "confirmed") return status;
-        if (["failed", "timed_out", "superseded"].includes(status.state))
-          throw new Error(status.message || status.state);
-        await new Promise((resolve) => globalThis.setTimeout(resolve, 100));
-      }
-      throw new Error("target code confirmation timed out");
-    },
   };
 }

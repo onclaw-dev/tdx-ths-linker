@@ -7,12 +7,12 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
 #include <unordered_set>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -29,17 +29,15 @@ struct EndpointConfig {
 
 struct RuntimeConfig {
   std::uint32_t pollMs = 300;
-  std::uint32_t idlePollMs = 10000;
-  std::uint32_t scanRetryMs = 4000;
+  std::uint32_t scanRetryMs = 5000;
   std::uint32_t commandTimeoutMs = 1500;
+  std::uint32_t payloadGraceMs = 5000;
+  std::uint32_t timeoutGraceMs = 30000;
   std::uint32_t burstWindowMs = 300;
-  std::uint32_t hotLeaseMs = 600000;
   std::uint32_t stateFreshnessMs = 500;
   std::uint32_t discoveryRetryMinMs = 250;
   std::uint32_t discoveryRetryMaxMs = 2000;
-  std::uint32_t scanRetryMaxMs = 60000;
-  std::uint32_t scanWorkBudgetMs = 25;
-  std::uint32_t commandConfirmMs = 10000;
+  std::uint32_t scanRetryMaxMs = 120000;
   std::uint32_t dedupeCapacity = 256;
   std::function<void(const std::string&, const std::string&)> commandObserver;
   std::function<bool(const std::string&, const std::string&, std::string*)>
@@ -48,8 +46,7 @@ struct RuntimeConfig {
       thsAttemptExecutor;
   std::function<void(const std::string&)> pollObserver;
   std::function<void(const std::string&)> readObserver;
-  std::function<void(const std::string&, const std::string&)>
-      discoveryObserver;
+  std::function<void(const std::string&, const std::string&)> discoveryObserver;
   std::function<void(const std::string&)> writeSessionObserver;
   std::function<void(const std::string&, std::uintptr_t)>
       remoteAllocationObserver;
@@ -62,20 +59,6 @@ struct RuntimeConfig {
   std::function<std::uint64_t()> tickNow;
   EndpointConfig ths;
   EndpointConfig tdx;
-};
-
-struct CommandStatus {
-  std::string target;
-  std::string code;
-  std::string clientId;
-  std::string requestId;
-  std::string state;
-  std::string errorStage;
-  std::string message;
-  std::uint64_t queuedAt = 0;
-  std::uint64_t dispatchedAt = 0;
-  std::uint64_t completedAt = 0;
-  std::uint32_t win32Error = 0;
 };
 
 struct EndpointState {
@@ -106,7 +89,6 @@ struct RuntimeState {
   std::string message;
   EndpointState ths{"ths"};
   EndpointState tdx{"tdx"};
-  std::optional<CommandStatus> lastCommand;
 };
 
 struct InitResult {
@@ -129,6 +111,7 @@ struct CommandResult {
 
 RuntimeConfig DefaultRuntimeConfig();
 
+class Linker;
 class Runtime {
  public:
   Runtime();
@@ -143,8 +126,6 @@ class Runtime {
   CommandResult Queue(const std::string& target, const std::string& code,
                       const std::string& clientId = "anonymous",
                       const std::string& requestId = "");
-  std::optional<CommandStatus> CommandState(const std::string& clientId,
-                                             const std::string& requestId);
   void Stop();
 
  private:
@@ -152,127 +133,40 @@ class Runtime {
   struct Command {
     std::string target;
     std::string code;
-    std::string clientId;
-    std::string requestId;
-    std::uint64_t generation = 0;
+    std::uint64_t identity = 0;
   };
   struct CommandLane {
     std::optional<Command> ready;
     std::optional<Command> trailing;
     TimePoint deadline{};
-    bool windowActive = false;
-    std::uint64_t generation = 0;
-    std::uint64_t executingGeneration = 0;
-    std::string executionState = "empty";
+
+    bool readDue = false;
+    TimePoint lastPoll{};
+    std::uint64_t identity = 0;
+    std::unique_ptr<Linker> linker;
   };
-  struct EndpointSession {
-    void* process = nullptr;
-    std::uint32_t pid = 0;
-    std::uintptr_t base = 0;
-    std::uint32_t size = 0;
-    std::uint64_t creationTime = 0;
-    std::uint32_t discoveryDelayMs = 0;
-    std::uint32_t resolveDelayMs = 0;
-    std::uint32_t readFailures = 0;
-    std::uintptr_t signatureAddress = 0;
-    std::vector<std::uint8_t> signatureBytes;
-    std::vector<bool> signatureMask;
-    TimePoint firstReadFailureAt{};
-    TimePoint nextSignatureAt{};
-    TimePoint nextDiscoveryAt{};
-    TimePoint nextResolveAt{};
-    TimePoint nextReadAt{};
-    bool scanInProgress = false;
-    bool scanMemoryReadable = false;
-    std::vector<int> scanPattern;
-    struct ScanSection {
-      std::uint32_t rva = 0;
-      std::uint32_t size = 0;
-    };
-    std::vector<ScanSection> scanSections;
-    std::size_t scanSectionIndex = 0;
-    std::size_t scanOffset = 0;
-  };
-  struct WriteSession {
-    void* process = nullptr;
-    void* window = nullptr;
-    std::uint32_t pid = 0;
-    std::uint64_t creationTime = 0;
-  };
-  struct DeferredAllocation {
-    void* process = nullptr;
-    void* address = nullptr;
-    TimePoint releaseAt{};
-  };
-  void Start();
+  void Schedule();
+  void StopWorkers();
+  void ReadLoop(CommandLane& lane);
+  void WriteLoop(CommandLane& lane);
+  void Recover();
+  void RecomputeHealth();
   TimePoint SteadyNow() const;
   std::uint64_t TickNow() const;
-  std::uint64_t ProcessIdentity(const std::string& target,
-                                void* process) const;
-  void Loop();
-  void ProcessCommands(const RuntimeConfig& config);
-  void ActivateLink(TimePoint now);
   void PromoteDueLocked(CommandLane* lane, TimePoint now);
   CommandLane& Lane(const std::string& target);
-  EndpointSession& Session(const std::string& target);
-  void ResetSession(EndpointSession* session, bool preserveSchedule = true,
-                    bool preserveResolveBackoff = false);
-  void CloseSessionHandle(EndpointSession* session);
-  void ResetWriteSession();
-  void ResetScan(EndpointSession* session);
-  void ResetSessions();
-  bool RefreshReadHandle(EndpointSession* session,
-                         const EndpointConfig& endpoint);
-  void Poll(const RuntimeConfig& config, const EndpointConfig& endpoint);
-  bool ResolveOffset(void* process, std::uint32_t pid, std::uintptr_t base,
-                     std::uint32_t size, const RuntimeConfig& runtime,
-                     const EndpointConfig& endpoint, EndpointState* state);
-  std::string ReadCode(void* process, std::uintptr_t base,
-                       const EndpointConfig& config,
-                       const EndpointState& state);
-  bool ReadMemory(const std::string& target, void* process,
-                  std::uintptr_t address, void* buffer, std::size_t size,
-                  std::size_t* read);
-  bool ExecuteThs(std::uint32_t timeoutMs, const std::string& code,
-                  std::string* error, std::uint32_t* win32Error);
-  bool ExecuteThsAttempt(std::uint32_t timeoutMs, const std::string& code,
-                         std::string* error, std::uint32_t* win32Error);
-  bool AcquireThsWriteSession(std::string* error,
-                              std::uint32_t* win32Error);
-  bool ExecuteTdx(const std::string& code, std::string* error,
-                  std::uint32_t* win32Error);
-  void* FindMainWindow(std::uint32_t pid);
-  EndpointState CopyEndpoint(const std::string& name);
-  void StoreEndpoint(const EndpointState& endpoint);
-  void SetUnavailable(const std::string& name, const std::string& error);
-  void RecomputeHealth();
-  void UpdateActivity(TimePoint now);
-  void CompleteConfirmations(TimePoint now, const RuntimeConfig& config);
-  void CleanupDeferredAllocations(TimePoint now);
-  void StoreCommandStatus(const CommandStatus& status);
   std::string CommandKey(const std::string& clientId,
                          const std::string& requestId) const;
 
+  std::mutex lifecycle_;
   std::mutex mutex_;
   RuntimeConfig config_;
   RuntimeState state_;
-  std::mutex queueMutex_;
   std::condition_variable condition_;
-  CommandLane thsCommands_;
-  CommandLane tdxCommands_;
-  EndpointSession thsSession_;
-  EndpointSession tdxSession_;
-  TimePoint activeUntil_{};
-  WriteSession thsWriteSession_;
+  CommandLane thsCommands_, tdxCommands_;
   std::deque<std::string> recentRequestOrder_;
   std::unordered_set<std::string> recentRequests_;
-  std::deque<std::string> commandOrder_;
-  std::unordered_map<std::string, CommandStatus> commandHistory_;
-  std::vector<CommandStatus> pendingConfirmations_;
-  std::deque<DeferredAllocation> deferredAllocations_;
-  std::condition_variable stateCondition_;
-  std::atomic<bool> running_{false};
-  std::thread worker_;
+  bool running_ = false;
+  std::vector<std::thread> workers_;
 };
-
 }  // namespace onclaw_tdx_ths

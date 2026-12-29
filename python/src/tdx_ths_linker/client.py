@@ -1,13 +1,11 @@
 import json
-import time
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Sequence, Literal
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from .bootstrap import ensure_agent
-from .contracts import CommandResult, CommandStatus, EndpointState, InitResult, RuntimeState, Target
+from .contracts import CommandResult, EndpointState, InitResult, RuntimeState, Target
 from .exceptions import AgentConnectionError, ClientClosedError
 
 
@@ -24,10 +22,16 @@ class HttpTransport:
             headers={"Accept": "application/json", "Content-Type": "application/json"},
         )
         try:
-            with urlopen(request, timeout=5.0) as response:
+            with urlopen(request, timeout=120.0 if path == "/v1/sector" else 5.0) as response:
                 return json.loads(response.read().decode("utf-8"))
         except HTTPError as error:
             detail = error.read().decode("utf-8", errors="replace")
+            if path == "/v1/sector":
+                try:
+                    message = json.loads(detail)["error"]
+                except (ValueError, KeyError, TypeError):
+                    message = f"agent_http_{error.code}"
+                raise AgentConnectionError(message) from error
             raise AgentConnectionError(f"Agent HTTP {error.code}: {detail}") from error
         except URLError as error:
             raise AgentConnectionError(f"Agent unavailable: {error.reason}") from error
@@ -46,18 +50,6 @@ def _endpoint(value: Dict[str, Any]) -> EndpointState:
         using_fallback=bool(value.get("usingFallback", False)),
         direct_read=bool(value.get("directRead", False)),
         pid=int(value.get("pid", 0)),
-    )
-
-
-def _command_status(value: Dict[str, Any]) -> CommandStatus:
-    return CommandStatus(
-        target=value.get("target", ""), code=value.get("code", ""),
-        client_id=value.get("clientId", ""), request_id=value.get("requestId", ""),
-        state=value.get("state", ""), error_stage=value.get("errorStage", ""),
-        message=value.get("message", ""), queued_at=int(value.get("queuedAt", 0)),
-        dispatched_at=int(value.get("dispatchedAt", 0)),
-        completed_at=int(value.get("completedAt", 0)),
-        win32_error=int(value.get("win32Error", 0)),
     )
 
 
@@ -116,10 +108,6 @@ class Client:
             message=value.get("message", ""),
             ths=_endpoint(value.get("ths", {})),
             tdx=_endpoint(value.get("tdx", {})),
-            last_command=(
-                _command_status(value["lastCommand"])
-                if isinstance(value.get("lastCommand"), dict) else None
-            ),
         )
 
     def set_code(self, target: Target, code: str) -> CommandResult:
@@ -150,26 +138,37 @@ class Client:
             message=value.get("message", ""),
         )
 
-    def get_command_status(self, client_id: str, request_id: str) -> CommandStatus:
+    def _sector(self, target: Target, action: str, **fields: Any) -> Dict[str, Any]:
         self._require_open()
-        query = urlencode({"clientId": client_id, "requestId": request_id})
-        return _command_status(self._transport.request(f"/v1/command-status?{query}"))
+        body = {k: v for k, v in fields.items() if v is not None}
+        return self._transport.request("/v1/sector", "POST", {
+            "action": action, "target": target, **body,
+        })
 
-    def set_code_and_wait(
-        self, target: Target, code: str, timeout: float = 10.0
-    ) -> CommandStatus:
-        result = self.set_code(target, code)
-        if not result.accepted:
-            raise RuntimeError(result.message or result.status)
-        deadline = time.monotonic() + timeout
-        while time.monotonic() <= deadline:
-            status = self.get_command_status(result.client_id, result.request_id)
-            if status.state == "confirmed":
-                return status
-            if status.state in {"failed", "timed_out", "superseded"}:
-                raise RuntimeError(status.message or status.state)
-            time.sleep(0.1)
-        raise TimeoutError("target code confirmation timed out")
+    def list_sectors(self, target: Target) -> Dict[str, Any]:
+        return self._sector(target, "list")
+
+    def get_sector(self, target: Target, *, name: Optional[str] = None,
+                   id: Optional[str] = None) -> Dict[str, Any]:
+        return self._sector(target, "get", name=name, id=id)
+
+    def create_sector(self, target: Target, name: str) -> Dict[str, Any]:
+        return self._sector(target, "create", name=name)
+
+    def rename_sector(self, target: Target, new_name: str, *, name: Optional[str] = None,
+                      id: Optional[str] = None) -> Dict[str, Any]:
+        return self._sector(target, "rename", name=name, id=id, newName=new_name)
+
+    def delete_sector(self, target: Target, *, name: Optional[str] = None,
+                      id: Optional[str] = None) -> Dict[str, Any]:
+        return self._sector(target, "delete", name=name, id=id)
+
+    def update_sector(self, target: Target, *, mode: Literal["add", "remove", "replace", "clear"],
+                      name: Optional[str] = None, id: Optional[str] = None,
+                      codes: Optional[Sequence[str]] = None,
+                      create_if_missing: bool = False) -> Dict[str, Any]:
+        return self._sector(target, "update", name=name, id=id, mode=mode,
+                            codes=codes, createIfMissing=create_if_missing)
 
     def close(self) -> None:
         self._closed = True

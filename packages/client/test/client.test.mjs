@@ -32,19 +32,15 @@ test("local Node client uses the Origin-less Agent HTTP boundary", async () => {
   assert.match(calls[2][2], /"clientId":"node-test"/);
 });
 
-test("Node client waits on command status rather than state inference", async () => {
-  let statusCalls = 0;
-  const request = async (url) => ({
-    ok: true,
-    json: async () => url.includes("/v1/set-code")
-      ? { ok: true, accepted: true, status: "accepted", target: "tdx", code: "600000",
-          clientId: "node-test", requestId: "request-1", message: "queued" }
-      : { target: "tdx", code: "600000", clientId: "node-test", requestId: "request-1",
-          state: ++statusCalls > 1 ? "confirmed" : "dispatched", errorStage: "",
-          message: "ok", queuedAt: 1, dispatchedAt: 2, completedAt: 3, win32Error: 0 },
-  });
-  const client = createAgentClient({ fetch: request, clientId: "node-test" });
-  const result = await client.setCodeAndWait("tdx", "600000", 500);
-  assert.equal(result.state, "confirmed");
-  assert.equal(statusCalls, 2);
+test("one submission issues exactly one HTTP request", async () => {
+  const calls = [];
+  const client = createAgentClient({ fetch: async (url, init) => {
+    calls.push([new URL(url).pathname, init.method]);
+    return { ok: true, json: async () => ({ accepted: true, status: "coalesced" }) };
+  } });
+  const result = await client.setCode("tdx", "600000");
+  assert.equal(result.status, "coalesced");
+  assert.deepEqual(calls, [["/v1/set-code", "POST"]]);
+  assert.equal("setCodeAndWait" in client, false);
+  assert.equal("getCommandStatus" in client, false);
 });

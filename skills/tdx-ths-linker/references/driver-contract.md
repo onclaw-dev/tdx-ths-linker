@@ -3,12 +3,24 @@
 ## Commands
 
 ```text
-npx --no-install tdx-ths-linker [--json] [--accept-license] doctor
-npx --no-install tdx-ths-linker [--json] [--accept-license] state
-npx --no-install tdx-ths-linker [--json] [--accept-license] set CODE --target tdx|ths|both [--wait] [--timeout SECONDS] [--poll-interval SECONDS]
+npx --no-install tdx-ths-linker [--json] doctor
+npx --no-install tdx-ths-linker [--json] state
+npx --no-install tdx-ths-linker [--json] set CODE --target tdx|ths|both
 ```
 
-Install the npm package in the current project before invoking it. Commands reuse the single loopback Agent, prefer a registered Web installation, or directly start the packaged bare Agent without registry changes. `CODE` is exactly six ASCII digits. Agent commands require `--accept-license` or environment variable `TDX_THS_LINKER_LICENSE_ACCEPTED=1`.
+Install the npm package in the current project before invoking it. Commands reuse the single loopback Agent, prefer a registered Web installation, or directly start the packaged bare Agent without registry changes. `CODE` is exactly six ASCII digits.
+
+## Custom groups
+
+```text
+npx --no-install tdx-ths-linker --json sector list --target tdx
+npx --no-install tdx-ths-linker --json sector get --target tdx --name AI观察
+npx --no-install tdx-ths-linker --json sector update --target tdx --name AI观察 --mode add --codes 600000,000001 --create-if-missing
+```
+
+Use tdx or ths. Select by --id for ambiguous names. Modes add, replace and remove require 1–1000 six-digit codes. Use --create-if-missing only for add or replace by name. Clear requires --mode clear without codes. Other actions are create by name, delete and TDX rename with --new-name. Never send a Cookie through this driver. Read data.verified and report actual counts. Exit 4 with sector_partial carries differences in error.details.failed. Re-read after timeouts before attempting another write.
+
+When verificationScope is disk, report only the file result. A tdx_catalog_reload_unverified warning means the running desktop may still show its cached group list. Prefer an existing named group for updates during a session. Never restart the desktop or retry a creation solely because the group is missing from the UI.
 
 ## JSON envelope
 
@@ -31,8 +43,8 @@ Failure:
   "ok": false,
   "command": "set",
   "error": {
-    "code": "confirmation_timeout",
-    "message": "Timed out waiting for requested targets to report the code",
+    "code": "command_rejected",
+    "message": "One or more targets rejected the command",
     "details": {}
   }
 }
@@ -45,16 +57,14 @@ In JSON mode stdout contains exactly one envelope. Do not parse human-readable o
 | Code | Meaning |
 | --- | --- |
 | `0` | Success |
-| `2` | Invalid usage, configuration, or missing license acceptance |
+| `2` | Invalid usage or configuration |
 | `3` | Requested target unavailable |
 | `4` | Native command rejected |
-| `5` | Confirmation timeout |
 | `6` | Unsupported platform, Agent launch, connection, or initialization failure |
 | `10` | Unexpected driver failure |
 
-## Completion rules
+## Submission results
 
-- `commands.<target>.accepted` means the command entered the native processing path.
-- `data.confirmed` means all requested targets were subsequently observed with the requested code.
-- A `both` write is incomplete unless both `tdx` and `ths` are confirmed.
-- Timeout details include `confirmedTargets` and the last observed state for each requested target.
+- Check `data.commands.<target>.accepted` for each requested target.
+- The Agent merges submissions independently for each target during a 300 ms window.
+- Acceptance does not establish what the desktop displays. Use `state` for a separate observation.

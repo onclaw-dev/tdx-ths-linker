@@ -4,18 +4,11 @@ import { runCli } from "./cli";
 import { createAgentClient } from "./agent";
 import { ensureAgent } from "./runtime";
 
-let bootstrapError: unknown;
-try {
-  await ensureAgent();
-} catch (error) {
-  bootstrapError = error;
-}
-
 const exitCode = await runCli(process.argv.slice(2), {
-  clientFactory: () => {
-    if (bootstrapError) throw bootstrapError;
+  clientFactory: async () => {
+    await ensureAgent();
     return createAgentClient({ clientId: `cli-${process.pid}` });
   },
-  version: "0.2.4",
+  version: "0.2.5",
 });
 process.exitCode = exitCode;

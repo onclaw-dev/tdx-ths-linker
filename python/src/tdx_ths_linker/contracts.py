@@ -34,7 +34,6 @@ class RuntimeState:
     message: str
     ths: EndpointState
     tdx: EndpointState
-    last_command: "CommandStatus | None"
 
 
 @dataclass(frozen=True)
@@ -55,18 +54,3 @@ class CommandResult:
     client_id: str
     request_id: str
     message: str
-
-
-@dataclass(frozen=True)
-class CommandStatus:
-    target: str
-    code: str
-    client_id: str
-    request_id: str
-    state: str
-    error_stage: str
-    message: str
-    queued_at: int
-    dispatched_at: int
-    completed_at: int
-    win32_error: int

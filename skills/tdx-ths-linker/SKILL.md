@@ -1,6 +1,6 @@
 ---
 name: tdx-ths-linker
-description: Inspect TDX/THS desktop state and explicitly link one or both applications to a user-provided six-digit code through the installed tdx-ths-linker driver. Use for TDX/THS diagnostics, current-code reads, or requested desktop code changes; do not use for market quotes or stock recommendations.
+description: Manage named TDX/THS custom groups and bulk security lists, inspect TDX/THS desktop state and explicitly link one or both applications to a user-provided six-digit code through the installed tdx-ths-linker driver. Use for TDX/THS diagnostics, current-code reads, or requested desktop code changes; do not use for market quotes or stock recommendations.
 ---
 
 # TDX THS Linker
@@ -11,26 +11,27 @@ Use the locally installed npm `tdx-ths-linker` CLI as the only operational bound
 
 - Confirm the command exists with `npx --no-install tdx-ths-linker --version`.
 - If it is missing, report that the user can install it in the current project with `npm install tdx-ths-linker`; do not install it without authorization.
-- Agent commands require prior GPL acceptance through `--accept-license` or `TDX_THS_LINKER_LICENSE_ACCEPTED=1`. Do not invent acceptance. If neither is already configured, ask the user to review and accept the repository license before proceeding.
 
 ## Workflow
 
 For diagnostics or a read-only request, run:
 
 ```powershell
-npx --no-install tdx-ths-linker --json --accept-license doctor
-npx --no-install tdx-ths-linker --json --accept-license state
+npx --no-install tdx-ths-linker --json doctor
+npx --no-install tdx-ths-linker --json state
 ```
 
-For a write, require a user-provided six-digit code and an explicit target. Treat “联动”, “双端”, or “both” as both endpoints only when the user clearly requests it.
+For a desktop code write, require a user-provided six-digit code and an explicit target. Treat “联动”, “双端”, or “both” as both endpoints only when the user clearly requests it.
 
 ```powershell
-npx --no-install tdx-ths-linker --json --accept-license set 600825 --target tdx --wait
-npx --no-install tdx-ths-linker --json --accept-license set 600825 --target ths --wait
+npx --no-install tdx-ths-linker --json set 600825 --target tdx
+npx --no-install tdx-ths-linker --json set 600825 --target ths
 ```
 
-Use `--wait` for user-facing writes. Report success only when `ok` and `data.confirmed` are both true. If one endpoint is unavailable, rejected, or timed out, name that endpoint and report incomplete linkage.
+Report whether each requested target accepted the submission using `data.commands.<target>.accepted`. Name unavailable or rejected targets. Use `state` separately when the user asks what is displayed.
 
 Never guess a stock code, convert a stock name into a code without the user's confirmation, or claim that command acceptance means the desktop application has switched.
 
-Read [references/driver-contract.md](references/driver-contract.md) when interpreting JSON, exit codes, timeout details, or integrating the driver into another harness.
+For custom groups use the sector commands in the driver contract. Require one explicit target, a group name or ID for edits, and user-authorized codes and operation. Use add for an explicit append and replace only for an explicit overwrite. Never infer clear or delete from an empty result. Report verification and partial differences. Do not request credentials or change Agent configuration.
+
+Read [references/driver-contract.md](references/driver-contract.md) when interpreting JSON, exit codes, or integrating the driver into another harness.

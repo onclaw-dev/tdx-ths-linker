@@ -32,7 +32,6 @@ const run = async (argv, states = [state()]) => {
   const writes = [];
   let index = 0;
   let clock = 0;
-  const commands = new Map();
   const client = {
     transport: "agent",
     initialize: async (accepted) => ({ ok: accepted, licenseState: accepted ? "accepted" : "unaccepted", message: accepted ? "ready" : "license", runtimeHealth: accepted ? "ready" : "unavailable" }),
@@ -40,18 +39,8 @@ const run = async (argv, states = [state()]) => {
     setCode: async (target, code) => {
       writes.push([target, code]);
       const requestId = `request-${writes.length}`;
-      commands.set(requestId, { target, code });
       return { ok: true, accepted: true, status: "accepted", target, code,
         clientId: "cli-test", requestId, message: "accepted" };
-    },
-    getCommandStatus: async (_clientId, requestId) => {
-      const command = commands.get(requestId);
-      const current = states[Math.min(index++, states.length - 1)];
-      const confirmed = current[command.target].code === command.code;
-      return { ...command, clientId: "cli-test", requestId,
-        state: confirmed ? "confirmed" : "dispatched", errorStage: "",
-        message: confirmed ? "confirmed" : "pending", queuedAt: 1,
-        dispatchedAt: 2, completedAt: confirmed ? 3 : 0, win32Error: 0 };
     },
   };
   const exitCode = await runCli(argv, {
@@ -61,20 +50,21 @@ const run = async (argv, states = [state()]) => {
     now: () => clock,
     sleep: async (milliseconds) => { clock += milliseconds; },
     version: "test",
-    licenseEnvironment: "",
   });
-  return { exitCode, envelope: output.length ? JSON.parse(output.at(-1)) : undefined, writes };
+  return { exitCode, envelope: output.length ? JSON.parse(output.at(-1)) : undefined, writes, reads: index };
 };
 
-test("CLI refuses Agent commands before explicit license acceptance", async () => {
-  const result = await run(["--json", "state"]);
-  assert.equal(result.exitCode, CLI_EXIT.usage);
-  assert.equal(result.envelope.error.code, "license_not_accepted");
-  assert.deepEqual(result.writes, []);
+test("CLI doctor works without a flag and still accepts legacy invocations", async () => {
+  const direct = await run(["--json", "doctor"]);
+  const legacy = await run(["--json", "--accept-license", "doctor"]);
+  assert.equal(direct.exitCode, CLI_EXIT.ok);
+  assert.equal(direct.envelope.data.initialize.ok, true);
+  assert.deepEqual(legacy, direct);
+  assert.deepEqual(direct.writes, []);
 });
 
 test("CLI state emits one schema-versioned JSON envelope", async () => {
-  const result = await run(["--json", "--accept-license", "state"]);
+  const result = await run(["--json", "state"]);
   assert.equal(result.exitCode, CLI_EXIT.ok);
   assert.equal(result.envelope.schemaVersion, 1);
   assert.equal(result.envelope.command, "state");
@@ -82,22 +72,21 @@ test("CLI state emits one schema-versioned JSON envelope", async () => {
   assert.equal(result.envelope.data.ths.code, "600000");
 });
 
-test("CLI confirms a target-specific write", async () => {
-  const result = await run(
-    ["--json", "--accept-license", "set", "600825", "--target", "tdx", "--wait"],
-    [state(), state("000001"), state("600825")],
-  );
+test("CLI returns both submissions without polling for a changed code", async () => {
+  const result = await run(["--json", "set", "600825", "--target", "both"]);
   assert.equal(result.exitCode, CLI_EXIT.ok);
-  assert.equal(result.envelope.data.confirmed, true);
-  assert.deepEqual(result.writes, [["tdx", "600825"]]);
+  assert.equal(result.reads, 1);
+  assert.deepEqual(Object.keys(result.envelope.data).sort(), ["code", "commands", "targets"]);
+  assert.deepEqual(result.writes, [["tdx", "600825"], ["ths", "600825"]]);
+  assert.equal(result.envelope.data.commands.ths.accepted, true);
 });
 
-test("CLI returns timeout details when not every target confirms", async () => {
-  const result = await run(
-    ["--json", "--accept-license", "set", "600825", "--target", "both", "--wait", "--timeout", "0.01", "--poll-interval", "0.01"],
-    [state(), state("600825", "600000")],
-  );
-  assert.equal(result.exitCode, CLI_EXIT.timeout);
-  assert.equal(result.envelope.error.code, "confirmation_timeout");
-  assert.deepEqual(result.envelope.error.details.confirmedTargets, ["tdx"]);
+test("CLI rejects obsolete wait options before sending a command", async () => {
+  for (const option of ["--wait", "--timeout", "--poll-interval"]) {
+    const result = await run(["--json", "set", "600825", "--target", "tdx", option]);
+    assert.equal(result.exitCode, CLI_EXIT.usage);
+    assert.equal(result.envelope.error.code, "invalid_usage");
+    assert.deepEqual(result.writes, []);
+    assert.equal(result.reads, 0);
+  }
 });

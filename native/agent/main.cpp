@@ -17,9 +17,10 @@
 #include "linker_runtime.h"
 #include "http_transport.h"
 #include "resource.h"
+#include "sectors.h"
 
 #ifndef ONCLAW_TDX_THS_VERSION
-#define ONCLAW_TDX_THS_VERSION "0.2.4"
+#define ONCLAW_TDX_THS_VERSION "0.2.5"
 #endif
 
 namespace {
@@ -223,20 +224,6 @@ std::string EndpointJson(const onclaw_tdx_ths::EndpointState& value) {
          ",\"pid\":" + std::to_string(value.pid) + "}";
 }
 
-std::string CommandJson(const onclaw_tdx_ths::CommandStatus& value) {
-  return "{\"target\":\"" + JsonEscape(value.target) + "\",\"code\":\"" +
-         JsonEscape(value.code) + "\",\"clientId\":\"" +
-         JsonEscape(value.clientId) + "\",\"requestId\":\"" +
-         JsonEscape(value.requestId) + "\",\"state\":\"" +
-         JsonEscape(value.state) + "\",\"errorStage\":\"" +
-         JsonEscape(value.errorStage) + "\",\"message\":\"" +
-         JsonEscape(value.message) + "\",\"queuedAt\":" +
-         std::to_string(value.queuedAt) + ",\"dispatchedAt\":" +
-         std::to_string(value.dispatchedAt) + ",\"completedAt\":" +
-         std::to_string(value.completedAt) + ",\"win32Error\":" +
-         std::to_string(value.win32Error) + "}";
-}
-
 std::string StateJson() {
   const auto value = runtime.State();
   return "{\"initialized\":" + std::string(value.initialized ? "true" : "false") +
@@ -250,21 +237,7 @@ std::string StateJson() {
          JsonEscape(value.runtimeHealth) + "\",\"licenseState\":\"" +
          JsonEscape(value.licenseState) + "\",\"message\":\"" +
          JsonEscape(value.message) + "\",\"ths\":" + EndpointJson(value.ths) +
-         ",\"tdx\":" + EndpointJson(value.tdx) + ",\"lastCommand\":" +
-         (value.lastCommand ? CommandJson(*value.lastCommand) : "null") + "}";
-}
-
-std::string QueryValue(const std::string& path, const std::string& key) {
-  const auto query = path.find('?');
-  if (query == std::string::npos) return {};
-  std::stringstream parts(path.substr(query + 1));
-  std::string part;
-  while (std::getline(parts, part, '&')) {
-    const auto equals = part.find('=');
-    if (equals != std::string::npos && part.substr(0, equals) == key)
-      return UrlDecode(part.substr(equals + 1));
-  }
-  return {};
+         ",\"tdx\":" + EndpointJson(value.tdx) + "}";
 }
 
 std::string Response(int status, const std::string& body,
@@ -301,18 +274,6 @@ std::string Handle(const Request& request) {
   }
   if (request.method == "GET" && request.path == "/v1/state")
     return Response(200, StateJson(), request.origin);
-  if (request.method == "GET" &&
-      request.path.rfind("/v1/command-status?", 0) == 0) {
-    const auto clientId = QueryValue(request.path, "clientId");
-    const auto requestId = QueryValue(request.path, "requestId");
-    if (!SafeIdentifier(clientId) || !SafeIdentifier(requestId))
-      return Response(400, "{\"error\":\"invalid_caller_identity\"}",
-                      request.origin);
-    const auto value = runtime.CommandState(clientId, requestId);
-    return value ? Response(200, CommandJson(*value), request.origin)
-                 : Response(404, "{\"error\":\"command_not_found\"}",
-                            request.origin);
-  }
   if (request.method == "POST" && request.path == "/v1/initialize") {
     const auto accepted = JsonBool(request.body, "licenseAccepted");
     const auto current = runtime.State();
@@ -378,6 +339,7 @@ void HttpServer(std::promise<int> startup) {
     WSACleanup();
     return;
   }
+  std::future<void> sectorWorker;
   startup.set_value(0);
   while (running) {
     fd_set set;
@@ -400,16 +362,51 @@ void HttpServer(std::promise<int> startup) {
     }
     std::string raw;
     Request request;
-    const auto received = onclaw_tdx_ths::http::ReceiveRequest(
-        client, kMaxRequestBytes, &raw);
-    const auto response = received && ParseRequest(raw, &request)
-                              ? Handle(request)
-                              : Response(400, "{\"error\":\"invalid_request\"}");
+    const auto received =
+        onclaw_tdx_ths::http::ReceiveRequest(client, kMaxRequestBytes, &raw);
+    const bool valid = received && ParseRequest(raw, &request);
+    if (valid && request.method == "POST" && request.path == "/v1/sector") {
+      if (!sectorWorker.valid() || sectorWorker.wait_for(std::chrono::seconds(
+                                       0)) == std::future_status::ready) {
+        try {
+          sectorWorker = std::async(std::launch::async, [client, request] {
+            try {
+              winrt::init_apartment();
+              int status = 400;
+              auto body = sectors::Dispatch(request.body, status);
+              winrt::uninit_apartment();
+              auto data = Response(status, body, request.origin);
+              for (size_t pos = 0; pos < data.size();) {
+                int n = send(client, data.data() + pos,
+                             static_cast<int>(data.size() - pos), 0);
+                if (n <= 0) break;
+                pos += n;
+              }
+            } catch (...) {
+              // Socket ownership transfers to this worker even on
+              // initialization failure.
+            }
+            shutdown(client, SD_BOTH);
+            closesocket(client);
+          });
+          continue;
+        } catch (const std::system_error&) {
+        }
+      }
+      auto busy = Response(400, R"({"error":"sector_busy"})", request.origin);
+      send(client, busy.data(), static_cast<int>(busy.size()), 0);
+      closesocket(client);
+      continue;
+    }
+    const auto response =
+        valid ? Handle(request)
+              : Response(400, "{\"error\":\"invalid_request\"}");
     send(client, response.data(), static_cast<int>(response.size()), 0);
     shutdown(client, SD_BOTH);
     closesocket(client);
   }
   closesocket(server);
+  if (sectorWorker.valid()) sectorWorker.wait();
   WSACleanup();
 }
 

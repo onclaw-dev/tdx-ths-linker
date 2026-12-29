@@ -7,24 +7,6 @@ export type LinkerHealth =
   | "unavailable";
 export type LinkerLicenseState = "unaccepted" | "accepted";
 export type LinkerActivityState = "hot" | "warm" | "cool" | "cold";
-export type LinkerCommandState =
-  | "queued" | "dispatching" | "dispatched" | "confirmed"
-  | "failed" | "timed_out" | "superseded";
-
-export interface LinkerCommandStatus {
-  target: LinkerTarget;
-  code: string;
-  clientId: string;
-  requestId: string;
-  state: LinkerCommandState;
-  errorStage: string;
-  message: string;
-  queuedAt: number;
-  dispatchedAt: number;
-  completedAt: number;
-  win32Error: number;
-}
-
 export interface LinkerEndpointState {
   name: LinkerTarget;
   code: string;
@@ -53,7 +35,6 @@ export interface LinkerRuntimeState {
   message: string;
   ths: LinkerEndpointState;
   tdx: LinkerEndpointState;
-  lastCommand: LinkerCommandStatus | null;
 }
 
 export interface LinkerInitResult {
@@ -88,7 +69,37 @@ export interface LinkerConnectionResult {
   writableTargets?: LinkerTarget[];
 }
 
+export interface Sector { id: string; name: string }
+export interface SectorSelector { target: LinkerTarget; id?: string; name?: string }
+export interface SectorUpdate extends SectorSelector {
+  mode: "add" | "remove" | "replace" | "clear";
+  codes?: readonly string[];
+  createIfMissing?: boolean;
+}
+export interface SectorResult extends Sector {
+  target: LinkerTarget;
+  verified: boolean;
+  created: boolean;
+  verificationScope?: "disk";
+  warning?: string;
+}
+export interface SectorUpdateResult extends SectorResult {
+  mode: SectorUpdate["mode"];
+  requested: number;
+  added: number;
+  removed: number;
+  unchanged: number;
+  total: number;
+  failed: string[];
+}
+
 export interface OnclawClient {
+  listSectors: (target: LinkerTarget) => Promise<{target: LinkerTarget; sectors: Sector[]; verificationScope?: "disk"}>;
+  getSector: (selector: SectorSelector) => Promise<SectorResult & { codes: string[] }>;
+  createSector: (input: {target: LinkerTarget; name: string}) => Promise<SectorResult>;
+  renameSector: (input: SectorSelector & {newName: string}) => Promise<SectorResult>;
+  deleteSector: (selector: SectorSelector) => Promise<SectorResult>;
+  updateSector: (input: SectorUpdate) => Promise<SectorUpdateResult>;
   readonly transport: "agent";
   prepareConnection?: () => LinkerPreparedConnection;
   openAgent?: (prepared: LinkerPreparedConnection) => void;
@@ -96,10 +107,4 @@ export interface OnclawClient {
   initialize: (licenseAccepted: boolean) => Promise<LinkerInitResult>;
   getState: () => Promise<LinkerRuntimeState>;
   setCode: (target: LinkerTarget, code: string) => Promise<LinkerCommandResult>;
-  getCommandStatus?: (clientId: string, requestId: string) => Promise<LinkerCommandStatus>;
-  setCodeAndWait?: (
-    target: LinkerTarget,
-    code: string,
-    timeoutMs?: number,
-  ) => Promise<LinkerCommandStatus>;
 }

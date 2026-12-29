@@ -1,4 +1,8 @@
-from tdx_ths_linker import Client
+import json
+
+import pytest
+
+from tdx_ths_linker import Client, cli
 
 
 class FakeTransport:
@@ -20,13 +24,8 @@ class FakeTransport:
                 "lastActivityAt": 1, "runtimeHealth": "ready", "licenseState": "accepted",
                 "message": "ready", "tdx": endpoint, "ths": {**endpoint, "name": "ths"},
                 "activityState": "hot", "stateGeneration": 1, "stale": False,
-                "refreshedAt": 1, "lastCommand": None,
+                "refreshedAt": 1,
             }
-        if path.startswith("/v1/command-status?"):
-            return {"target": "tdx", "code": "600825", "clientId": "python-test",
-                    "requestId": "request-confirmed", "state": "confirmed",
-                    "errorStage": "", "message": "confirmed", "queuedAt": 1,
-                    "dispatchedAt": 2, "completedAt": 3, "win32Error": 0}
         return {**body, "ok": True, "accepted": True, "status": "accepted", "message": "accepted"}
 
 
@@ -48,9 +47,33 @@ def test_close_is_idempotent_without_owning_runtime():
     assert client.closed
 
 
-def test_python_client_waits_for_structured_command_status():
+def test_cli_returns_both_submissions_without_readback(monkeypatch, capsys):
     transport = FakeTransport()
     client = Client(_transport=transport, _ensure=False, client_id="python-test")
-    result = client.set_code_and_wait("tdx", "600825", timeout=0.5)
-    assert result.state == "confirmed"
-    assert transport.calls[-1][0].startswith("/v1/command-status?")
+    monkeypatch.setattr(cli, "Client", lambda **kwargs: client)
+    assert cli.run(["--json", "set", "600825", "--target", "both"]) == 0
+    data = json.loads(capsys.readouterr().out)["data"]
+    assert set(data) == {"code", "targets", "commands"}
+    assert data["commands"]["ths"]["accepted"]
+    assert [path for path, _, _ in transport.calls] == [
+        "/v1/state", "/v1/set-code", "/v1/set-code"
+    ]
+    assert not hasattr(client, "set_code_and_wait")
+    assert not hasattr(client, "get_command_status")
+
+
+@pytest.mark.parametrize("flag", ["--wait", "--timeout", "--poll-interval"])
+def test_cli_rejects_obsolete_options(flag):
+    with pytest.raises(SystemExit) as error:
+        cli.build_parser().parse_args(["set", "600825", "--target", "tdx", flag])
+    assert error.value.code == 2
+
+
+@pytest.mark.parametrize("flags", [[], ["--accept-license"]])
+def test_cli_state_initializes_without_a_required_flag(monkeypatch, capsys, flags):
+    transport = FakeTransport()
+    monkeypatch.setattr(cli, "Client", lambda **kw: Client(_transport=transport, _ensure=False, **kw))
+    assert cli.run(["--json", *flags, "state"]) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["tdx"]["code"] == "600000"
+    assert transport.calls[0] == ("/v1/initialize", "POST", {"licenseAccepted": True})
+    assert "--accept-license" not in cli.build_parser().format_help()
