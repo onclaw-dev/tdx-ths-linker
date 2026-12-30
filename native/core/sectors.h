@@ -41,6 +41,7 @@ inline void Number(JsonObject obj, const wchar_t* key, double value) {
 inline std::string Field(JsonObject obj, const wchar_t* key) {
   return obj.HasKey(key) ? to_string(obj.GetNamedString(key)) : "";
 }
+bool ValidSectorName(const std::string&);
 std::string Market(const std::string& code);
 JsonObject Execute(Provider&, JsonObject, const std::string& prefix,
                    bool writable);
@@ -48,5 +49,6 @@ using WebCall = std::function<JsonObject(const std::string&, std::string)>;
 std::unique_ptr<Provider> TdxFileProvider(const std::wstring& directory);
 std::unique_ptr<Provider> ThsProvider(WebCall call);
 Codes ParseThsCodes(JsonObject row);
-std::string Dispatch(const std::string& body, int& status);
+std::string Dispatch(const std::string& body, int& status,
+                     const std::function<std::wstring()>& linkedTdx = {});
 }  // namespace sectors

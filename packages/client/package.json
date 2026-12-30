@@ -1,6 +1,6 @@
 {
   "name": "tdx-ths-linker",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "Single-Agent HTTP client and bare Windows runtime for Onclaw TDX/THS integration",
   "repository": {
     "type": "git",
@@ -9,7 +9,7 @@
   },
   "type": "module",
   "sideEffects": false,
-  "files": ["dist", "agent", "README.md"],
+  "files": ["dist", "agent", "README.md", "LICENSE"],
   "main": "./dist/index.mjs",
   "module": "./dist/index.mjs",
   "types": "./dist/index.d.mts",
@@ -40,5 +40,5 @@
     "tsdown": "0.22.2",
     "typescript": "~5.6.3"
   },
-  "license": "GPL-3.0-only"
+  "license": "Apache-2.0"
 }

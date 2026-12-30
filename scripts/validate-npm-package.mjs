@@ -15,6 +15,7 @@ assert.equal(listed.status, 0, listed.stderr);
 const files = new Set(listed.stdout.trim().split(/\r?\n/));
 for (const required of [
   "package/package.json",
+  "package/LICENSE",
   "package/dist/index.mjs",
   "package/dist/runtime.mjs",
   "package/dist/cli.mjs",
@@ -22,6 +23,9 @@ for (const required of [
   "package/agent/win-x64/onclaw-tdx-ths-agent.exe",
   "package/agent/win-x64/SHA256SUMS.txt",
 ]) assert.ok(files.has(required), `npm archive is missing ${required}`);
+const license = spawnSync("tar", ["-xOf", archive, "package/LICENSE"]);
+assert.equal(license.status, 0, license.stderr?.toString());
+assert.deepEqual(license.stdout, readFileSync(resolve("LICENSE")));
 const packagedReadme = spawnSync("tar", ["-xOf", archive, "package/README.md"], { encoding: "utf8" });
 assert.equal(packagedReadme.status, 0, packagedReadme.stderr);
 const rootReadme = readFileSync(resolve("README.md"), "utf8");

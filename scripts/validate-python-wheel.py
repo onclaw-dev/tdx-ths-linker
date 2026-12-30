@@ -22,7 +22,12 @@ with zipfile.ZipFile(wheel) as archive:
     agent = archive.read(agent_name)
     manifest = archive.read(manifest_name).decode("ascii")
     metadata_name = next(name for name in names if name.endswith(".dist-info/METADATA"))
+    license_name = metadata_name.removesuffix("METADATA") + "licenses/LICENSE"
+    if archive.read(license_name) != Path("LICENSE").read_bytes():
+        raise SystemExit("wheel license differs from root LICENSE")
     metadata = archive.read(metadata_name).decode("utf-8").replace("\r\n", "\n")
+    if "License-Expression: Apache-2.0" not in metadata.split("\n\n", 1)[0].splitlines():
+        raise SystemExit("unexpected wheel license expression")
 
 metadata_body = metadata.partition("\n\n")[2].strip()
 root_readme = Path("README.md").read_text(encoding="utf-8").replace("\r\n", "\n").strip()

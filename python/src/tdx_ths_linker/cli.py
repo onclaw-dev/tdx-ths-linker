@@ -21,14 +21,16 @@ def build_parser():
     set_parser.add_argument("code")
     set_parser.add_argument("--target", choices=("tdx", "ths", "both"), required=True)
     sectors = commands.add_parser("sector").add_subparsers(dest="action", required=True)
-    for action in ("list", "get", "create", "rename", "delete", "update"):
+    for action in ("initialize", "auth-state", "list", "get", "create", "rename", "delete", "update"):
         sub = sectors.add_parser(action, allow_abbrev=False)
         sub.add_argument("--target", choices=("tdx", "ths"), required=True)
-        if action != "list":
+        if action not in ("list", "initialize", "auth-state"):
             selector = sub.add_mutually_exclusive_group(required=True)
             selector.add_argument("--name")
             if action != "create":
                 selector.add_argument("--id")
+        if action in ("create", "update", "delete"):
+            sub.add_argument("--expected-binding-id")
         if action == "rename":
             sub.add_argument("--new-name", required=True)
         if action == "update":
@@ -43,9 +45,27 @@ def run(argv=None) -> int:
     try:
         if args.command == "sector":
             options = {key: value for key, value in vars(args).items()
-                       if key in {"target", "id", "name", "new_name", "codes", "mode", "create_if_missing"}}
-            with Client(license_accepted=True) as client:
-                method = "list_sectors" if args.action == "list" else args.action + "_sector"
+                       if key in {"target", "id", "name", "new_name", "codes", "mode", "create_if_missing", "expected_binding_id"}}
+            if args.action == "initialize":
+                try:
+                    if sys.stdin.isatty():
+                        raise ValueError()
+                    raw = sys.stdin.read(65537)
+                    if len(raw) > 65536:
+                        raise ValueError()
+                    fields = json.loads(raw)
+                    if not isinstance(fields, dict) or fields.keys() - {
+                        "username", "password", "cookie", "rememberPassword", "path", "prefix", "writable"
+                    }:
+                        raise ValueError()
+                except ValueError:
+                    raise ValueError("Expected a JSON object on stdin without target") from None
+                if "rememberPassword" in fields:
+                    fields["remember_password"] = fields.pop("rememberPassword")
+                options.update(fields)
+            with Client() as client:
+                method = {"list": "list_sectors", "auth-state": "get_sector_auth_state"}.get(
+                    args.action, args.action + "_sector")
                 data = getattr(client, method)(**options)
             if data.get("verified") is False:
                 print(json.dumps({"schemaVersion": 1, "ok": False, "command": "sector",
@@ -85,11 +105,14 @@ def run(argv=None) -> int:
         print(json.dumps(envelope, ensure_ascii=False) if args.json else json.dumps(envelope, ensure_ascii=False, indent=2))
         return 0
     except Exception as error:
+        code = "sector_error" if args.command == "sector" else "driver_error"
+        if args.command == "sector" and str(error).startswith("ths_") and str(error).isidentifier():
+            code = str(error)
         envelope = {
             "schemaVersion": 1,
             "ok": False,
             "command": getattr(args, "command", "unknown"),
-            "error": {"code": "sector_error" if args.command == "sector" else "driver_error", "message": str(error)},
+            "error": {"code": code, "message": str(error)},
         }
         print(json.dumps(envelope, ensure_ascii=False), file=sys.stdout if args.json else sys.stderr)
         return 6

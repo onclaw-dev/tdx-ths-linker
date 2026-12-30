@@ -1,4 +1,4 @@
-import type { LinkerRuntimeState, LinkerTarget, OnclawClient, SectorUpdate } from "./contracts";
+import type { LinkerRuntimeState, LinkerTarget, OnclawClient, SectorInitialization, SectorUpdate } from "./contracts";
 
 export const CLI_SCHEMA_VERSION = 1;
 export const CLI_EXIT = {
@@ -11,6 +11,7 @@ export const CLI_EXIT = {
 } as const;
 
 interface CliDependencies {
+  readInput?: () => Promise<string>;
   clientFactory: () => OnclawClient | Promise<OnclawClient>;
   stdout?: (value: string) => void;
   stderr?: (value: string) => void;
@@ -23,7 +24,7 @@ interface CliDependencies {
 
 interface ParsedArguments {
   command: "doctor" | "state" | "set" | "version" | "sector";
-  sector?: (client: OnclawClient) => Promise<unknown>;
+  sector?: (client: OnclawClient, readInput?: CliDependencies["readInput"]) => Promise<unknown>;
   json: boolean;
   code?: string;
   target?: LinkerTarget | "both";
@@ -58,14 +59,28 @@ function parseSector(argv: string[]): ParsedArguments["sector"] {
   const target = take("--target");
   if (target !== "tdx" && target !== "ths") return usage("Expected --target tdx|ths");
   let run: NonNullable<ParsedArguments["sector"]>;
-  if (action === "list") run = c => c.listSectors(target);
+  if (action === "auth-state") run = c => c.getSectorAuthState(target);
+  else if (action === "initialize") run = async (c, readInput) => {
+    let input;
+    try {
+      if (!readInput) throw new Error();
+      input = JSON.parse(await readInput());
+      if (!input || typeof input !== "object" || Array.isArray(input) || "target" in input || "action" in input)
+        throw new Error();
+    } catch {
+      throw new Error("Expected a JSON object on stdin without target");
+    }
+    return c.initializeSector({ ...input, target } as SectorInitialization);
+  };
+  else if (action === "list") run = c => c.listSectors(target);
   else {
     const name = take("--name"), id = take("--id");
     if (!!name === !!id) return usage("Specify --name or --id");
-    const selector = { target: target as LinkerTarget, name, id };
+    const expectedBindingId = target === "ths" && action !== "get" ? take("--expected-binding-id") : undefined;
+    const selector = { expectedBindingId, target: target as LinkerTarget, name, id };
     if (action === "get") run = c => c.getSector(selector);
     else if (action === "delete") run = c => c.deleteSector(selector);
-    else if (action === "create" && name) run = c => c.createSector({target, name});
+    else if (action === "create" && name) run = c => c.createSector({target, name, expectedBindingId});
     else if (action === "rename") {
       const newName = take("--new-name");
       if (!newName) return usage("Missing --new-name");
@@ -152,6 +167,18 @@ export async function runCli(argv: string[], dependencies: CliDependencies): Pro
     } catch (error) {
       throw new CliError(CLI_EXIT.agent, "agent_unavailable", error instanceof Error ? error.message : String(error));
     }
+    if (args.sector) {
+      let data;
+      try { data = await args.sector(client, dependencies.readInput); }
+      catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new CliError(CLI_EXIT.agent, /^ths_[a-z_]+$/.test(reason) ? reason : "sector_error", reason);
+      }
+      if (data && typeof data === "object" && "verified" in data && data.verified === false)
+        throw new CliError(CLI_EXIT.rejected, "sector_partial", "Membership differs from request", data);
+      emit({ schemaVersion: CLI_SCHEMA_VERSION, ok: true, command, data });
+      return CLI_EXIT.ok;
+    }
     let initialized;
     try {
       initialized = await client.initialize(true);
@@ -159,17 +186,6 @@ export async function runCli(argv: string[], dependencies: CliDependencies): Pro
       throw new CliError(CLI_EXIT.agent, "initialize_failed", error instanceof Error ? error.message : String(error));
     }
     if (!initialized.ok) throw new CliError(CLI_EXIT.agent, "initialize_failed", initialized.message, initialized);
-    if (args.sector) {
-      let data;
-      try { data = await args.sector(client); }
-      catch (error) {
-        throw new CliError(CLI_EXIT.agent, "sector_error", error instanceof Error ? error.message : String(error));
-      }
-      if (data && typeof data === "object" && "verified" in data && data.verified === false)
-        throw new CliError(CLI_EXIT.rejected, "sector_partial", "Membership differs from request", data);
-      emit({ schemaVersion: CLI_SCHEMA_VERSION, ok: true, command, data });
-      return CLI_EXIT.ok;
-    }
     const initialDeadline = now() + 5_000;
     let state = await client.getState();
     while (state.runtimeHealth === "initializing" && now() < initialDeadline) {

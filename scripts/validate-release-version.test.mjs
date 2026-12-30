@@ -49,3 +49,15 @@ test("validates the repository metadata for the current release", async () => {
   );
   assert.equal(await validateReleaseVersion(`v${rootPackage.version}`), rootPackage.version);
 });
+
+test("package manifests and workspace lock entries use Apache-2.0", async () => {
+  const read = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
+  const lock = JSON.parse(await read("package-lock.json"));
+  for (const workspace of ["", "packages/client"]) {
+    const manifest = JSON.parse(await read(workspace ? workspace + "/package.json" : "package.json"));
+    assert.equal(manifest.license, "Apache-2.0");
+    assert.equal(lock.packages[workspace].license, manifest.license);
+  }
+  assert.match(await read("pyproject.toml"), /^license\s*=\s*"Apache-2\.0"\s*$/m);
+  assert.match(await read("LICENSE"), /Apache License\s+Version 2\.0/);
+});

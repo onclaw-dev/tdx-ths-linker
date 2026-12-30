@@ -36,7 +36,7 @@ test("Electron example isolates Agent HTTP access in its main process", async ()
   assert.match(preload, /contextBridge\.exposeInMainWorld/);
   assert.doesNotMatch(preload, /tdx-ths-linker\.node/);
   assert.doesNotMatch(html, /require\s*\(/);
-  assert.equal(JSON.parse(manifest).dependencies["tdx-ths-linker"], "0.2.5");
+  assert.equal(JSON.parse(manifest).dependencies["tdx-ths-linker"], "0.2.6");
 });
 
 test("DeepSeek Harness example uses a portable Skill and the npm JSON CLI", async () => {
@@ -63,21 +63,50 @@ test("DeepSeek Harness example uses a portable Skill and the npm JSON CLI", asyn
 
 test("every platform has installation and invocation commands in the root guide", async () => {
   const guide = await read("README.md");
-  const sections = guide.split(/^### /m).slice(1);
-  const platforms = {
-    Web: ["Invoke-WebRequest", "web.connect("],
-    "Node.js": ["npm install tdx-ths-linker", "client.setCode("],
-    "npm CLI": ["npm install tdx-ths-linker", "npx --no-install tdx-ths-linker --json set"],
-    Python: ["py -m pip install tdx-ths-linker", "client.set_code("],
-    "Python CLI": ["py -m pip install tdx-ths-linker", "tdx-ths-linker-python --json set"],
-    HTTP: ["py -m pip install requests", "Invoke-RestMethod"],
-    Electron: ["npm --prefix .\\examples\\electron install", "npm --prefix .\\examples\\electron start"],
-    "DeepSeek Harness": ["Copy-Item", "请使用 tdx-ths-linker"],
-  };
-  for (const [name, [install, invoke]] of Object.entries(platforms)) {
+  const sections = guide.split(/^## /m).slice(1);
+  const platforms = [
+    ["Python", "py -m pip install tdx-ths-linker", "client.set_code(", "tdx-ths-linker-python --json set"],
+    ["Python", "py -m pip install requests", "Invoke-RestMethod"],
+    ["npm", "npm install tdx-ths-linker", "client.setCode(", "npx --no-install tdx-ths-linker --json set"],
+    ["npm", "npm --prefix .\\examples\\electron install", "npm --prefix .\\examples\\electron start"],
+    ["Web", "Invoke-WebRequest", "web.connect("],
+    ["Skill", "Copy-Item", "请使用 tdx-ths-linker"],
+  ];
+  for (const [name, install, ...commands] of platforms) {
     const section = sections.find((text) => text.split(/\r?\n/, 1)[0] === name);
     assert.ok(section?.includes(install), `Missing installation for ${name}`);
-    assert.ok(section.indexOf(invoke) > section.indexOf(install), `Missing invocation for ${name}`);
+    for (const command of commands) {
+      assert.ok(section.indexOf(command) > section.indexOf(install), `Missing ${command} after ${install}`);
+    }
+  }
+});
+
+test("the API table and HTTP examples cover each route and sector action", async () => {
+  const guide = (await read("README.md")).replaceAll("\r\n", "\n");
+  const table = guide.split("## 联动")[0];
+  assert.ok(table.includes("| 接口 | 描述 | 参数 | 返回结果 |"));
+  const routes = ["GET /v1/health", "POST /v1/initialize", "GET /v1/state", "POST /v1/set-code"];
+  const actions = ["initialize", "authState", "list", "get", "create", "update", "rename", "delete"];
+  const seen = new Set();
+  assert.ok(table.includes("POST /v1/sector"));
+  for (const [, block] of guide.matchAll(/```http\n([\s\S]*?)\n```/g)) {
+    const [request, response] = block.split("\n\n");
+    const result = JSON.parse(response);
+    const [line, ...body] = request.split("\n");
+    const route = line.startsWith("{") ? "POST /v1/sector" : line.replace("http://127.0.0.1:17654", "");
+    if (route.startsWith("POST ")) {
+      const input = JSON.parse(line.startsWith("{") ? request : body.join("\n"));
+      if (route === "POST /v1/sector") {
+        assert.equal(input.target, result.target);
+        seen.add(input.action);
+        continue;
+      }
+    }
+    seen.add(route);
+  }
+  for (const key of [...routes, ...actions]) {
+    assert.ok(table.includes('`' + key + '`'), `Missing table entry for ${key}`);
+    assert.ok(seen.has(key), `Missing HTTP example for ${key}`);
   }
 });
 

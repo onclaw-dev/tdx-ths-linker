@@ -10,6 +10,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <future>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -20,7 +21,7 @@
 #include "sectors.h"
 
 #ifndef ONCLAW_TDX_THS_VERSION
-#define ONCLAW_TDX_THS_VERSION "0.2.5"
+#define ONCLAW_TDX_THS_VERSION "0.2.6"
 #endif
 
 namespace {
@@ -313,7 +314,23 @@ std::string Handle(const Request& request) {
   return Response(404, "{\"error\":\"not_found\"}", request.origin);
 }
 
+struct WinrtApartment {
+  WinrtApartment() { winrt::init_apartment(winrt::apartment_type::multi_threaded); }
+  ~WinrtApartment() { winrt::uninit_apartment(); }
+  WinrtApartment(const WinrtApartment&) = delete;
+  WinrtApartment& operator=(const WinrtApartment&) = delete;
+};
+
 void HttpServer(std::promise<int> startup) {
+  // C++/WinRT caches JSON factories across requests. Keep the MTA alive
+  // between workers and through the final sectorWorker.wait().
+  std::optional<WinrtApartment> apartment;
+  try {
+    apartment.emplace();
+  } catch (...) {
+    startup.set_value(winrt::to_hresult().value);
+    return;
+  }
   WSADATA data{};
   const auto startupError = WSAStartup(MAKEWORD(2, 2), &data);
   if (startupError != 0) {
@@ -371,10 +388,10 @@ void HttpServer(std::promise<int> startup) {
         try {
           sectorWorker = std::async(std::launch::async, [client, request] {
             try {
-              winrt::init_apartment();
+              WinrtApartment workerApartment;
               int status = 400;
-              auto body = sectors::Dispatch(request.body, status);
-              winrt::uninit_apartment();
+              auto body = sectors::Dispatch(request.body, status,
+                  [] { return runtime.LinkedTdxHome(); });
               auto data = Response(status, body, request.origin);
               for (size_t pos = 0; pos < data.size();) {
                 int n = send(client, data.data() + pos,

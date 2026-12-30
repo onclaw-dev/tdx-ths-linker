@@ -123,6 +123,7 @@ class Runtime {
   InitResult Init(bool licenseAccepted);
   RuntimeState State();
   RuntimeState Snapshot();
+  std::wstring LinkedTdxHome();
   CommandResult Queue(const std::string& target, const std::string& code,
                       const std::string& clientId = "anonymous",
                       const std::string& requestId = "");

@@ -1,8 +1,8 @@
 {
   "name": "onclaw-tdx-ths",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "private": true,
-  "description": "GPL-licensed Onclaw TDX/THS integration",
+  "description": "Apache-2.0 licensed Onclaw TDX/THS integration",
   "type": "module",
   "workspaces": ["packages/*"],
   "scripts": {
@@ -14,5 +14,5 @@
     "release:agent": "node scripts/build-agent-release.mjs"
   },
   "devDependencies": {},
-  "license": "GPL-3.0-only"
+  "license": "Apache-2.0"
 }

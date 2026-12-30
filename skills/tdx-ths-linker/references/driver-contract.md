@@ -13,9 +13,10 @@ Install the npm package in the current project before invoking it. Commands reus
 ## Custom groups
 
 ```text
+npx --no-install tdx-ths-linker --json sector auth-state --target tdx
 npx --no-install tdx-ths-linker --json sector list --target tdx
-npx --no-install tdx-ths-linker --json sector get --target tdx --name AI观察
-npx --no-install tdx-ths-linker --json sector update --target tdx --name AI观察 --mode add --codes 600000,000001 --create-if-missing
+npx --no-install tdx-ths-linker --json sector get --target tdx --name LK观察
+npx --no-install tdx-ths-linker --json sector update --target tdx --name LK观察 --mode add --codes 600000,000001 --create-if-missing
 ```
 
 Use tdx or ths. Select by --id for ambiguous names. Modes add, replace and remove require 1–1000 six-digit codes. Use --create-if-missing only for add or replace by name. Clear requires --mode clear without codes. Other actions are create by name, delete and TDX rename with --new-name. Never send a Cookie through this driver. Read data.verified and report actual counts. Exit 4 with sector_partial carries differences in error.details.failed. Re-read after timeouts before attempting another write.
@@ -64,6 +65,12 @@ In JSON mode stdout contains exactly one envelope. Do not parse human-readable o
 | `10` | Unexpected driver failure |
 
 ## Submission results
+
+For THS groups, read the authorized scope first. Preserve the returned
+`bindingId` with the plan and supply `--expected-binding-id` on each mutation.
+Stop on a missing or changed binding. Never attach a fresh binding to an old plan.
+If data.authenticated is false or login fails, ask the user to initialize the target in their own application.
+Never collect credentials, change settings or automatically replay uncertain writes.
 
 - Check `data.commands.<target>.accepted` for each requested target.
 - The Agent merges submissions independently for each target during a 300 ms window.

@@ -3,12 +3,12 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const source = join(root, "README.md");
-const target = join(root, "packages", "client", "README.md");
-const rootReadme = await readFile(source, "utf8");
-const packageReadme = await readFile(target, "utf8").catch(() => "");
-
-if (packageReadme !== rootReadme) {
-  await writeFile(target, rootReadme, "utf8");
-  console.log("Synchronized packages/client/README.md from root README.md");
+for (const name of ["README.md", "LICENSE"]) {
+  const source = await readFile(join(root, name));
+  const target = join(root, "packages", "client", name);
+  const current = await readFile(target).catch(() => null);
+  if (!current?.equals(source)) {
+    await writeFile(target, source);
+    console.log(`Synchronized packages/client/${name}`);
+  }
 }

@@ -1,120 +1,204 @@
 # TDX / THS Linker
 
-在 Windows x64 上读取通达信和同花顺当前显示的代码，或从网页、脚本和命令行切换到指定证券。项目不提供行情、证券推荐或交易功能。
+在 Windows x64 上读取或切换通达信、同花顺当前显示的证券，管理两端的自定义板块。
 
-版本<=0.2.4存在设计bug,稳定性不足
+[界面预览](https://raw.githubusercontent.com/onclaw-dev/tdx-ths-linker/main/imgs/preview6.png) · [联动](#联动) · [板块](#板块) · [Python](#python) · [npm](#npm) · [Web](#web) · [Skill](#skill) · [License](#license)
 
-版本0.2.5重构设计，简化协议，引入tdx、ths自定义板块的能力。
+# 功能
 
-![通达信与同花顺联动预览](https://raw.githubusercontent.com/onclaw-dev/tdx-ths-linker/main/imgs/preview6.png)
+| 接口 | 描述 | 参数 | 返回结果 |
+|---|---|---|---|
+| `GET /v1/health` | 检查 Agent 是否在线 | 无 | `ok`、协议版本、Agent 版本、可写目标 |
+| `POST /v1/initialize` | 启动桌面联动 | `licenseAccepted` | `ok`、`licenseState`、`runtimeHealth`、`message` |
+| `GET /v1/state` | 读取两端当前证券 | 无 | `tdx`、`ths`、`stale`、运行状态 |
+| `POST /v1/set-code` | 切换指定客户端的证券 | `target`、`code`、`clientId`、`requestId` | `accepted`、`status`、请求标识 |
+| `POST /v1/sector` · `initialize` | 配置板块访问 | `target`、[同花顺凭据](#同花顺)或[通达信目录](#通达信)，可选 `prefix`、`writable` | `authenticated`，同花顺另有 `bindingId` |
+| `POST /v1/sector` · `authState` | 查询板块认证状态 | `target` | `target`、`authenticated` |
+| `POST /v1/sector` · `list` | 列出可访问的板块 | `target` | `sectors`，每项含 `id`、`name` |
+| `POST /v1/sector` · `get` | 读取板块成员 | `target`、`id` 或 `name` | `id`、`name`、`codes` |
+| `POST /v1/sector` · `create` | 新建空板块 | `target`、`name` | `id`、`created`、`verified` |
+| `POST /v1/sector` · `update` | 增删、替换或清空成员 | `target`、`id` 或 `name`、`mode`，按需传 `codes`、`createIfMissing` | `verified`、变更数量、`failed` |
+| `POST /v1/sector` · `rename` | 重命名通达信板块 | `target: "tdx"`、`id` 或 `name`、`newName` | `id`、新名称、`verified` |
+| `POST /v1/sector` · `delete` | 删除整个板块 | `target`、`id` 或 `name` | `id`、`name`、`verified` |
 
-## 来自开发者的话
+所有接口共用本机 Agent。POST 请求使用 `Content-Type: application/json`。`target` 取 `tdx`（通达信）或 `ths`（同花顺）。下方示例中，空行上方为请求，下方为响应。
 
-在使用 DeepSeek Harness 这类 AI 应用时，经常会看到一段值得验证的选股或分析逻辑，很想马上预览它对应的 K 线特征。但把代码一个个复制出来、再逐个输入交易软件，过程实在繁琐。如果能够让 AI 或工具提交代码，自己只用鼠标点一点，就能在熟悉的交易软件里快速查看结果，整个验证过程会自然很多。
+**检查服务**
 
-从主观观察 K 线的效率来说，通达信与同花顺这类主流交易软件仍然有成熟、顺手的预览体验。因此，我先用 C++ 实现了通达信与同花顺之间的代码读取、设置和联动。完成桌面端联动后，又希望这套能力能够被不同技术栈直接复用：如果网页只需引入一个模块，就能获得相同的联动能力，那么 AI 应用、研究工具和临时页面都可以更快地把逻辑变成可观察的结果。
+```http
+GET http://127.0.0.1:17654/v1/health
 
-于是有了 TDX / THS Linker 的全场景适配。项目通过一套共享 C++ runtime 和单实例 Agent，为 Web、Node / Electron、Python、CLI、Harness，以及能够访问本机 HTTP 服务的 Windows 原生程序，提供统一的通达信、同花顺股票代码读取与设置能力。不同调用端不再分别持有桌面软件资源，而是共同复用一个本地联动服务。
-
-TDX / THS Linker 是开源、免费的本地工具，不提供行情数据、证券推荐或交易能力。服务仅监听 `127.0.0.1`；npm 与 PyPI 不安装软件、不写注册表；只有用户主动运行 Web 安装包时，才会安装固定路径 Agent 并注册浏览器唤醒协议。
-
-## 快速开始
-
-先打开通达信（`tdx`）或同花顺（`ths`），再选一种接入方式。下方命令使用 PowerShell，涉及仓库文件的命令从项目根目录执行。读取状态不会切换代码，**设置示例会改变目标软件当前显示的证券**。
-
-[Web](#web) · [Node.js](#nodejs) · [npm CLI](#npm-cli) · [Python](#python) · [Python CLI](#python-cli) · [HTTP](#http) · [Electron](#electron) · [DeepSeek Harness](#deepseek-harness)
-
-### Web
-
-[网页示例](https://github.com/onclaw-dev/tdx-ths-linker/blob/main/examples/web-quickstart/index.html) · [Windows 安装包](https://github.com/onclaw-dev/tdx-ths-linker/releases/latest/download/onclaw-tdx-ths-setup-win-x64.exe)
-
-**安装**　从 GitHub Releases 下载并运行安装包，按界面提示完成安装。
-
-```powershell
-Invoke-WebRequest "https://github.com/onclaw-dev/tdx-ths-linker/releases/latest/download/onclaw-tdx-ths-setup-win-x64.exe" -OutFile .\linker-setup.exe
-Start-Process .\linker-setup.exe -Wait
+{"ok":true,"protocolVersion":1,"agentVersion":"0.2.6","writableTargets":["tdx","ths"],"writeAuthorized":true}
 ```
 
-**调用**　双击 HTML 或运行以下命令打开示例。点击「已安装，唤醒并连接」，输入六位代码，选择「提交 TDX」或「提交 THS」。
+## 联动
 
-```powershell
-Start-Process .\examples\web-quickstart\index.html
+打开目标软件，初始化后查询状态。证券代码用六位数字字符串传递，保留前导零。同花顺内部代码 `0881283` 读作 `881283`。切换支持 A 股和可转债。
+
+**初始化联动**
+
+```http
+POST http://127.0.0.1:17654/v1/initialize
+{"licenseAccepted":true}
+
+{"ok":true,"licenseState":"accepted","message":"onclaw-tdx-ths runtime initialized","runtimeHealth":"initializing"}
 ```
 
-在自己的网页中，使用 npm 安装 `tdx-ths-linker` 并在按钮点击事件中发起连接。
+**获取状态**（响应节选）
 
-```js
-import { createWebLinker } from "tdx-ths-linker";
+```http
+GET http://127.0.0.1:17654/v1/state
 
-const web = createWebLinker();
-document.querySelector("#connect").addEventListener("click", async () => {
-  const result = await web.connect({ licenseAccepted: true });
-  if (!result.ok) return console.error(result.message);
-  console.log(await web.client.getState());
-});
+{
+  "initialized":true, "runtimeHealth":"ready", "stale":false,
+  "tdx":{"available":true,"code":"600519","health":"ready","lastError":""},
+  "ths":{"available":true,"code":"000001","health":"ready","lastError":""}
+}
 ```
 
-### Node.js
+读取前检查 `stale: false` 和目标的 `available: true`。持续联动可用 [Electron 示例](https://github.com/onclaw-dev/tdx-ths-linker/tree/main/examples/electron)选择跟随方向。
 
-**安装**
+**切换证券**
 
-```powershell
-npm install tdx-ths-linker
+```http
+POST http://127.0.0.1:17654/v1/set-code
+{"target":"tdx","code":"000001","clientId":"web-demo","requestId":"req-1"}
+
+{"ok":true,"accepted":true,"status":"accepted","target":"tdx","code":"000001","clientId":"web-demo","requestId":"req-1","message":"command queued"}
 ```
 
-**调用**　执行 [basic.mjs](https://github.com/onclaw-dev/tdx-ths-linker/blob/main/examples/node/basic.mjs) 读取状态。
+`clientId` 标识调用方，`requestId` 每次新请求换一个。两者限 1–128 位字母、数字或 `-_.:`。`accepted: true` 表示 Agent 已接受请求。同一目标在 300 毫秒内只派发最后一次请求，可再次查询 `state` 确认显示结果。
 
-```powershell
-node .\examples\node\basic.mjs
+## 板块
+
+只使用板块功能时，无需初始化桌面联动。**已发布的 0.2.6 不含板块认证接口**，请使用包含以下接口的配套 Agent 和 SDK。
+
+所有板块请求都发往 `POST http://127.0.0.1:17654/v1/sector`，用 JSON 字段 `action` 选择操作。两端独立保存配置，每次初始化都可传入以下参数。
+
+| 参数 | 类型 | 默认值 | 作用 |
+|---|---|---|---|
+| `prefix` | string | `"LK"` | 只允许访问名称以该非空前缀开头的板块，按 ID 操作也受限 |
+| `writable` | boolean | `false` | 设为 `true` 才能创建、修改或删除范围内的板块 |
+
+**权限由本机调用方共享。** Agent 不按 Host 或 Origin 授权，任何能访问它的网页或程序都可重新初始化和修改权限。请只在可信页面输入凭据，按需开启写入。
+
+### 同花顺
+
+**账号密码初始化**。登录成功后 Agent 在本机加密保存 Cookie。仅 `rememberPassword: true` 保存账号密码，用于 Cookie 失效后自动续登。
+
+```http
+POST http://127.0.0.1:17654/v1/sector
+{"target":"ths","action":"initialize","username":"<账号>","password":"<密码>","rememberPassword":false,"prefix":"LK","writable":true}
+
+{"target":"ths","authenticated":true,"bindingId":"<当前绑定>"}
 ```
 
-在自己的 ES 模块中读取两端代码并向通达信提交切换请求。
+**Cookie 初始化**。已有 Cookie 时可直接传入包含 `userid` 的请求头值。验证成功后清除旧账号密码。
 
-```js
-import { createAgentClient } from "tdx-ths-linker";
-import { ensureAgent } from "tdx-ths-linker/runtime";
+```http
+POST http://127.0.0.1:17654/v1/sector
+{"target":"ths","action":"initialize","cookie":"userid=<用户ID>; <其他会话字段>"}
 
-await ensureAgent();
-const client = createAgentClient({ clientId: "node-example" });
-const init = await client.initialize(true);
-if (!init.ok) throw new Error(init.message);
-const state = await client.getState();
-console.log(state.tdx.code, state.ths.code);
-console.log(await client.setCode("tdx", "600825"));
+{"target":"ths","authenticated":true,"bindingId":"<当前绑定>"}
 ```
 
-### npm CLI
+同花顺的 `initialize`、`list` 和 `get` 返回 `bindingId`。直接用 HTTP 写入时，将它作为 `expectedBindingId` 传回。同一 SDK 实例会自动携带绑定。切换账号或权限后，先重新核对写入目标。
 
-**安装**
+### 通达信
 
-```powershell
-npm install tdx-ths-linker
+**设置安装目录**。传入包含 `T0002\blocknew` 的安装根目录。省略 `path` 或传 `""` 会清除指定目录并跟随当前联动地址。两者都不可用时返回 `authenticated: false`。
+
+```http
+POST http://127.0.0.1:17654/v1/sector
+{"target":"tdx","action":"initialize","path":"D:\\new_tdx","prefix":"LK","writable":true}
+
+{"target":"tdx","authenticated":true}
 ```
 
-**调用**　依次检查环境、读取状态和设置同花顺。将目标改为 `both` 可同时提交给两端。
+`verificationScope: "disk"` 表示已核对磁盘文件。新建、改名或删除后，桌面可能需要重启才会刷新。通达信文件只保存沪、深、京市场和代码，精确回迁时需另行核对同花顺细分市场标识。
 
-```powershell
-npx --no-install tdx-ths-linker --json doctor
-npx --no-install tdx-ths-linker --json state
-npx --no-install tdx-ths-linker --json set 600825 --target ths
+### 通用操作
+
+以下示例使用同一个板块接口，每组依次列出请求体和响应。按名称或 ID 定位时二选一，重名时使用 ID。
+
+**查询认证状态**
+
+```http
+{"target":"ths","action":"authState"}
+
+{"target":"ths","authenticated":true}
 ```
 
-### Python
+**列出板块**
 
-**安装**　使用 Python 3.9 或更高版本。
+```http
+{"target":"ths","action":"list"}
+
+{"target":"ths","sectors":[{"id":"0_12","name":"LK观察"}],"bindingId":"<当前绑定>"}
+```
+
+**读取成员**
+
+```http
+{"target":"ths","action":"get","id":"0_12"}
+
+{"target":"ths","id":"0_12","name":"LK观察","codes":["000001"],"created":false,"verified":true,"bindingId":"<当前绑定>"}
+```
+
+**新建板块**
+
+```http
+{"target":"tdx","action":"create","name":"LK观察"}
+
+{"target":"tdx","id":"LK1000","name":"LK观察","created":true,"verified":true,"verificationScope":"disk","warning":"tdx_catalog_reload_unverified"}
+```
+
+**更新成员**
+
+```http
+{"target":"ths","action":"update","id":"0_12","mode":"add","codes":["600519"],"expectedBindingId":"<当前绑定>"}
+
+{
+  "target":"ths","id":"0_12","name":"LK观察","mode":"add","created":false,
+  "verified":true,"requested":1,"added":1,"removed":0,"unchanged":1,"total":2,"failed":[]
+}
+```
+
+- `mode` 为 `add`（追加）、`remove`（移除）或 `replace`（覆盖）时，传入 1–1000 个六位数字字符串，自动去重。`clear` 清空全部成员，须省略 `codes`。
+- 按名称 `add` 或 `replace` 时可传 `createIfMissing: true`。支持沪深京 A 股、沪深可转债和 `588`、`589` 开头的沪市 ETF。
+- 批量写入可能部分完成。`verified: false` 时检查 `failed`，超时后先回读再决定是否重试。
+
+**重命名板块**（仅通达信）
+
+```http
+{"target":"tdx","action":"rename","id":"LK1000","newName":"LK跟踪"}
+
+{"target":"tdx","id":"LK1000","name":"LK跟踪","created":false,"verified":true,"verificationScope":"disk","warning":"tdx_catalog_reload_unverified"}
+```
+
+**删除板块**
+
+```http
+{"target":"tdx","action":"delete","id":"LK1000"}
+
+{"target":"tdx","id":"LK1000","name":"LK跟踪","created":false,"verified":true,"verificationScope":"disk","warning":"tdx_catalog_reload_unverified"}
+```
+
+板块请求被拒绝时返回 HTTP 400，例如 `{"error":"sector_read_only"}`。遇到 `sector_busy` 时等待当前请求完成。
+
+# 安装
+
+按使用场景选择一种方式。npm 和 Python 包内嵌裸 Agent，不运行安装程序或写入注册表。浏览器需要用 Web 安装包注册唤醒协议。
+
+## Python
+
+支持 Python 3.9 及以上版本。
 
 ```powershell
 py -m pip install tdx-ths-linker
 ```
 
-**调用**　[basic.py](https://github.com/onclaw-dev/tdx-ths-linker/blob/main/examples/python/basic.py) 默认只读取。指定代码和目标时才会提交设置请求。
-
-```powershell
-py .\examples\python\basic.py
-py .\examples\python\basic.py --target tdx --code 600825
-```
-
-在自己的 Python 程序中调用客户端。
+### 使用示例
 
 ```python
 from tdx_ths_linker import Client
@@ -122,150 +206,119 @@ from tdx_ths_linker import Client
 with Client(license_accepted=True) as client:
     state = client.get_state()
     print(state.tdx.code, state.ths.code)
-    print(client.set_code("ths", "600825").accepted)
+    print(client.set_code("tdx", "600519").accepted)
 ```
 
-### Python CLI
-
-**安装**
+[联动示例](https://github.com/onclaw-dev/tdx-ths-linker/blob/main/examples/python/basic.py) · [板块示例](https://github.com/onclaw-dev/tdx-ths-linker/blob/main/examples/python/sector_auth.py)
 
 ```powershell
-py -m pip install tdx-ths-linker
-```
-
-**调用**　依次检查环境、读取状态和设置通达信。
-
-```powershell
-tdx-ths-linker-python --json doctor
 tdx-ths-linker-python --json state
-tdx-ths-linker-python --json set 600825 --target tdx
+tdx-ths-linker-python --json set 600519 --target tdx
 ```
 
-### HTTP
+<details>
+<summary>直接发送 HTTP 请求</summary>
 
-**安装**　[http_client.py](https://github.com/onclaw-dev/tdx-ths-linker/blob/main/examples/python/http_client.py) 通过 Web 版注册的协议唤醒 Agent。先完成 [Web 安装](#web)，再安装 Python HTTP 库。
+[Python HTTP 示例](https://github.com/onclaw-dev/tdx-ths-linker/blob/main/examples/python/http_client.py)使用 Web 安装包注册的唤醒协议。安装后在项目根目录执行以下命令。
 
 ```powershell
 py -m pip install requests
-```
-
-**调用**　运行脚本初始化 Agent 并读取状态。其他语言也可以直接请求同一个本机服务。
-
-```powershell
 py .\examples\python\http_client.py
-$base = "http://127.0.0.1:17654/v1"
-Invoke-RestMethod "$base/state"
-$body = @{
-  target = "ths"
-  code = "600825"
-  clientId = "powershell-example"
-  requestId = [guid]::NewGuid().ToString()
-} | ConvertTo-Json
-Invoke-RestMethod "$base/set-code" -Method Post -ContentType "application/json" -Body $body
+Invoke-RestMethod http://127.0.0.1:17654/v1/state
 ```
 
-### Electron
+</details>
 
-**安装**　[完整示例](https://github.com/onclaw-dev/tdx-ths-linker/tree/main/examples/electron) 已包含 Electron 和客户端依赖。
-
-```powershell
-npm --prefix .\examples\electron install
-```
-
-**调用**　启动后在示例窗口中完成初始化，点击「读取状态」或「设置 TDX」。选择联动方向后，点击「启动联动」即可跟随源端的代码变化。
-
-```powershell
-npm --prefix .\examples\electron start
-```
-
-### DeepSeek Harness
-
-**安装**　将 [Skill](https://github.com/onclaw-dev/tdx-ths-linker/tree/main/skills/tdx-ths-linker) 复制到项目的 `.agents\skills` 目录。
+## npm
 
 ```powershell
 npm install tdx-ths-linker
+```
+
+### 使用示例
+
+在 [Node.js ES 模块](https://github.com/onclaw-dev/tdx-ths-linker/blob/main/examples/node/basic.mjs)中调用。
+
+```js
+import { createAgentClient } from "tdx-ths-linker";
+import { ensureAgent } from "tdx-ths-linker/runtime";
+
+await ensureAgent();
+const client = createAgentClient();
+const init = await client.initialize(true);
+if (!init.ok) throw new Error(init.message);
+console.log(await client.getState());
+console.log(await client.setCode("ths", "600519"));
+```
+
+```powershell
+npx --no-install tdx-ths-linker --json state
+npx --no-install tdx-ths-linker --json set 600519 --target ths
+```
+
+<details>
+<summary>从项目根目录运行 Electron 示例</summary>
+
+```powershell
+npm --prefix .\examples\electron install
+npm --prefix .\examples\electron start
+```
+
+</details>
+
+## Web
+
+下载 [Windows 安装包](https://github.com/onclaw-dev/tdx-ths-linker/releases/latest/download/onclaw-tdx-ths-setup-win-x64.exe)并运行，也可以使用 PowerShell 安装。
+
+```powershell
+Invoke-WebRequest "https://github.com/onclaw-dev/tdx-ths-linker/releases/latest/download/onclaw-tdx-ths-setup-win-x64.exe" -OutFile .\linker-setup.exe
+Start-Process .\linker-setup.exe -Wait
+```
+
+### HTML 示例
+
+将下方代码保存为网页，双击 HTML 文件后点击按钮唤醒 Agent。如浏览器询问本地网络访问权限，请允许访问。也可直接使用[完整网页示例](https://github.com/onclaw-dev/tdx-ths-linker/blob/main/examples/web-quickstart/index.html)。
+
+```html
+<!doctype html>
+<meta charset="utf-8">
+<button id="connect">连接并读取状态</button>
+<pre id="output"></pre>
+<script type="module">
+  import { createWebLinker } from "https://cdn.jsdelivr.net/npm/tdx-ths-linker@0.2.6/dist/index.mjs";
+
+  const web = createWebLinker();
+  const output = document.querySelector("#output");
+  document.querySelector("#connect").onclick = async () => {
+    try {
+      const result = await web.connect({ licenseAccepted: true });
+      if (!result.ok) throw new Error(result.message);
+      output.textContent = JSON.stringify(await web.client.getState(), null, 2);
+    } catch (error) {
+      output.textContent = error.message;
+    }
+  };
+</script>
+```
+
+## Skill
+
+先按 [npm](#npm) 安装客户端，再将 [tdx-ths-linker Skill](https://github.com/onclaw-dev/tdx-ths-linker/tree/main/skills/tdx-ths-linker) 复制到项目的 `.agents\skills`。在本仓库根目录可直接执行以下命令。
+
+```powershell
 New-Item -ItemType Directory -Force .\.agents\skills | Out-Null
 Copy-Item .\skills\tdx-ths-linker .\.agents\skills\ -Recurse -Force
 ```
 
-**调用**　在 Harness 中输入以下[示例提示词](https://github.com/onclaw-dev/tdx-ths-linker/blob/main/examples/deepseek-harness/example-prompts.md)。
+### 使用示例
+
+在 DeepSeek Harness 中输入[提示词](https://github.com/onclaw-dev/tdx-ths-linker/blob/main/examples/deepseek-harness/example-prompts.md)。
 
 ```text
-请使用 tdx-ths-linker 读取通达信和同花顺当前显示的代码。
-请向同花顺提交代码 600825，并报告请求是否已被接受。
+请使用 tdx-ths-linker 读取通达信和同花顺当前显示的证券代码。
+请列出通达信中以 LK 开头的板块，并读取 LK观察 的成员。
 ```
 
-## AI 批量编辑自定义板块（实验性）
+# License
 
-需要运行包含 `POST /v1/sector` 的新版 Agent。现有安装包或内嵌 EXE 如果返回 `not_found`，请先退出旧 Agent，再启动本次源码构建的版本。板块操作独立于桌面选股，只管理普通自定义组，不切换界面。
-
-**默认关闭。** 下面的配置允许任何能访问本机 Agent 的网页或程序读取名称以 `AI` 开头的分组。单独打开写开关后，这些调用者也可以清空、删除这些组。请使用专用前缀，避免匹配私人分组。配置只在启动 Agent 的进程环境中生效。
-
-```powershell
-cmake -S . -B build/sector -DONCLAW_BUILD_TESTS=ON
-cmake --build build/sector --config Release
-$env:ONCLAW_SECTOR_PREFIX = "AI"
-$env:ONCLAW_TDX_SECTOR_ENABLED = "true"
-# 通达信默认从当前会话的 TdxW.exe 发现目录，也可指定可信的绝对路径
-# $env:ONCLAW_TDX_HOME = "D:\new_tdx"
-# 同花顺按需启用，文件为当前用户可读的单行 Cookie 值
-# $env:ONCLAW_THS_SECTOR_ENABLED = "true"
-# $env:ONCLAW_THS_COOKIE_FILE = "D:\Private\ths.cookie"
-# 确认允许修改专用分组后再取消下一行注释
-# $env:ONCLAW_SECTOR_WRITE_ENABLED = "true"
-Start-Process .\build\sector\Release\onclaw-tdx-ths-agent.exe
-```
-
-- 通达信板块只通过本地 `T0002\blocknew` 目录读写，无需安装插件。显式指定 `ONCLAW_TDX_HOME` 后也可以在通达信关闭时编辑。目录缺失或无法安全访问时操作失败。
-- **旧配置迁移**　无需设置 `ONCLAW_TDX_SECTOR_DRIVER`。旧值 `auto` 和 `file` 均使用文件驱动。此前设置为 `tq` 的用户请移除该变量并重启 Agent，否则板块请求会返回 `tdx_invalid_driver`。
-- **运行中优先编辑已建板块。** 在通达信里预建“AI观察”，再用 `update` 批量编辑。V7.70 实测重新打开板块设置可以读取外部修改的成员。外部新建的组在重启通达信后才显示，取消勾选“缓存板块”后重新打开设置也未显示外部改名。文件结果的 `verificationScope: "disk"` 表示只核对磁盘。创建（含自动创建）、改名和删除会提示 `tdx_catalog_reload_unverified`。不要据此声称界面已更新，也不要在旧设置窗口中保存覆盖新索引。
-- 文件驱动按每条 120 字节读取 `blocknew.cfg`，新名称按 GBK 编码最多 47 字节。创建时分配未占用的 `AI1000` 至 `AI9999` 简称。成员文件支持深、沪、京前缀 0、1、2，保留已有成员相对顺序，新成员按代码排序追加。保留系统组 ZXG、TJG。无法识别的格式、链接或检测到的并发修改会阻止写入。
-- 每次替换文件保留上一版 `.onclaw.bak`，删除板块时也保留成员文件备份。索引和成员可能分步更新，备份会轮换。避免并发编辑。如需恢复，请先关闭通达信和 Agent，另存当前目录，再核对备份中的简称与成员是否对应。
-- 同花顺使用用户自行登录后的 Web 会话。可用 `ONCLAW_THS_COOKIE` 代替文件，优先读取该变量。不要把 Cookie 放进请求、命令参数、仓库或 AI 对话。过期后手动更新。云端写入与桌面刷新可能有延迟。
-- 以下 CLI 示例使用本次构建的客户端（先执行 `npm run build:client`）。第一条只读，第二条会创建或覆盖指定板块。Python CLI 使用相同参数。
-
-```powershell
-node packages/client/dist/cli-bin.mjs --json sector list --target tdx
-node packages/client/dist/cli-bin.mjs --json sector update --target tdx --name AI观察 --mode replace --codes 600000,000001 --create-if-missing
-```
-
-Node 和 Web 使用同一个 client。以下调用会追加成员。
-
-```js
-const result = await client.updateSector({
-  target: "tdx", name: "AI观察", mode: "add",
-  codes: ["600000", "000001"], createIfMissing: true
-});
-console.log(result.verified, result.failed);
-```
-
-```python
-result = client.update_sector("tdx", name="AI观察", mode="add",
-                              codes=["600000", "000001"], create_if_missing=True)
-print(result["verified"], result["failed"])
-```
-
-| HTTP action / CLI 子命令 | Node、Web | Python | 参数 |
-|---|---|---|---|
-| list | listSectors | list_sectors | target |
-| get | getSector | get_sector | name 或 id，返回 codes |
-| create | createSector | create_sector | name |
-| rename | renameSector | rename_sector | name 或 id，加 newName，仅 TDX |
-| delete | deleteSector | delete_sector | name 或 id |
-| update | updateSector | update_sector | name 或 id，加 mode |
-
-HTTP 使用 JSON，例如 `{"action":"get","target":"tdx","name":"AI观察"}`。每次指定一个 target，取值为 tdx 或 ths。CLI 使用 `--name` 或 `--id`，重命名用 `--new-name`。同名冲突需指定 ID。
-
-`add` 追加，`remove` 移除，`replace` 覆盖成员集合。提交 1 至 1000 个六位 ASCII 数字字符串，按代码去重，不保证顺序。仅 `clear` 可显式清空，此时省略 codes。只有按名称追加或覆盖可指定 `createIfMissing`。市场根据代码前缀推断，仅用于支持的境内证券，无法识别的成员可能阻止整组编辑。
-
-批量写入没有事务保证。TDX 一次替换成员文件。同花顺使用带版本的逐项请求，先新增再移除，90 秒后停止发起新修改。两端均回读确认。检查 `verified`、`added`、`removed`、`unchanged`、`total` 和差异代码 `failed`。部分完成时 CLI 返回 4，结果在 `error.details`。超时或无法验证时先重新读取，避免盲目重试。同时只处理一个板块请求，其余返回 `sector_busy`。
-
-## 使用范围
-
-- **设置**仅面向 A 股和可转债，传入六位数字。暂不支持按板块代码切换。
-- **读取**只关注六位代码。同花顺内部七位表示的首位是市场前缀，当前版本已兼容 `0` 前缀，例如 `0881283` 返回 `881283`。
-- **提交结果**中，`accepted: true` 表示 Agent 已接受请求。每端在 300 ms 内只派发最后一次提交的代码。需要查看实际显示的代码时，单独运行 `state`。
-
-所有入口共用本机 Agent（`http://127.0.0.1:17654`）。任何能访问该端口的页面或程序均可请求切换代码，Agent 不按 Host 或 Origin 授权。npm 和 Python 包内嵌裸 Agent，不运行安装程序或写入注册表。只有 Web 安装包注册 `onclaw-tdx-ths://` 唤醒协议。
-
-许可证为 GPL-3.0-only。
+[Apache License 2.0](LICENSE)

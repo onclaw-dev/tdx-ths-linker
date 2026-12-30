@@ -195,7 +195,7 @@ class FileGroups final : public Provider {
     Codes used;
     for (auto& entry : offsets) used.insert(SafeId(entry.first));
     for (int n = 1000; n <= 9999; ++n) {
-      auto id = "AI" + std::to_string(n);
+      auto id = "LK" + std::to_string(n);
       auto path = root / (id + ".blk");
       if (used.count(id) || Load(path)) continue;
       auto data = cfg.value_or("");

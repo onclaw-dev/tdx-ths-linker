@@ -66,10 +66,21 @@ export function createAgentClient(options: AgentClientOptions = {}): OnclawClien
       body: JSON.stringify({ target, code, clientId, requestId: `request-${identifier()}` }),
     });
 
-  const sector = <T>(action: string, fields: object): Promise<T> =>
-    call("/v1/sector", { method: "POST", body: JSON.stringify({ ...fields, action }) });
+  let thsBinding: string | undefined;
+  const sector = async <T>(action: string, fields: {target: LinkerTarget; expectedBindingId?: string}): Promise<T> => {
+    const binds = action === "initialize" || action === "list" || action === "get";
+    const mutation = !binds && action !== "authState";
+    const binding = fields.target === "ths" && mutation ? fields.expectedBindingId ?? thsBinding : undefined;
+    const result = await call<T & { bindingId?: string }>("/v1/sector", {
+      method: "POST", redirect: "error", body: JSON.stringify({ ...fields, action, expectedBindingId: binding }),
+    });
+    if (fields.target === "ths" && binds) thsBinding = result.bindingId;
+    return result;
+  };
 
   return {
+    initializeSector: (input) => sector("initialize", input),
+    getSectorAuthState: (target) => sector("authState", {target}),
     listSectors: (target) => sector("list", {target}),
     getSector: (input) => sector("get", input),
     createSector: (input) => sector("create", input),

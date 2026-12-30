@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <filesystem>
 
 namespace onclaw_tdx_ths {
 namespace {
@@ -49,6 +50,32 @@ std::shared_ptr<void> OpenReader(DWORD pid) {
   return {handle, CloseHandle};
 }
 }  // namespace
+std::wstring Runtime::LinkedTdxHome() {
+  DWORD pid;
+  std::uint64_t identity;
+  {
+    std::lock_guard lock(mutex_);
+    if (!state_.initialized || !state_.tdx.available) return {};
+    pid = state_.tdx.pid;
+    identity = tdxCommands_.identity;
+  }
+  // A recycled PID must never redirect file operations to a different client.
+  DWORD here, there;
+  if (!pid || !identity || !ProcessIdToSessionId(pid, &there) ||
+      !ProcessIdToSessionId(GetCurrentProcessId(), &here) || here != there)
+    return {};
+  auto handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
+  if (!handle) return {};
+  std::shared_ptr<void> process(handle, CloseHandle);
+  wchar_t image[32768];
+  DWORD size = 32768;
+  if (ProcessCreationTime(process.get()) != identity ||
+      WaitForSingleObject(process.get(), 0) != WAIT_TIMEOUT ||
+      !QueryFullProcessImageNameW(process.get(), 0, image, &size))
+    return {};
+  return std::filesystem::path(image).parent_path().wstring();
+}
+
 std::uint32_t Linker::FindProcess(const std::vector<std::string>& names) {
   const auto snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
   if (snapshot == INVALID_HANDLE_VALUE) return 0;

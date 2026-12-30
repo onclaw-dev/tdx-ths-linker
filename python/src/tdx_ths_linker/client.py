@@ -67,6 +67,7 @@ class Client:
             ensure_agent(base_url=base_url)
         self._transport = _transport or HttpTransport(base_url)
         self._client_id = client_id or f"python-{uuid.uuid4().hex}"
+        self._ths_binding: Optional[str] = None
         self._closed = False
         if license_accepted is not None:
             self.initialize(license_accepted)
@@ -141,9 +142,28 @@ class Client:
     def _sector(self, target: Target, action: str, **fields: Any) -> Dict[str, Any]:
         self._require_open()
         body = {k: v for k, v in fields.items() if v is not None}
-        return self._transport.request("/v1/sector", "POST", {
+        read = action in ("list", "get")
+        if target == "ths" and action in ("create", "update", "delete", "rename") and self._ths_binding:
+            body.setdefault("expectedBindingId", self._ths_binding)
+        result = self._transport.request("/v1/sector", "POST", {
             "action": action, "target": target, **body,
         })
+        if target == "ths" and (read or action == "initialize"):
+            self._ths_binding = result.get("bindingId")
+        return result
+
+    def initialize_sector(
+        self, target: Target, *, path: Optional[str] = None,
+        username: Optional[str] = None, password: Optional[str] = None,
+        remember_password: Optional[bool] = None, cookie: Optional[str] = None,
+        prefix: Optional[str] = None, writable: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        return self._sector(target, "initialize", path=path, username=username,
+                            password=password, rememberPassword=remember_password,
+                            cookie=cookie, prefix=prefix, writable=writable)
+
+    def get_sector_auth_state(self, target: Target) -> Dict[str, Any]:
+        return self._sector(target, "authState")
 
     def list_sectors(self, target: Target) -> Dict[str, Any]:
         return self._sector(target, "list")
@@ -152,23 +172,25 @@ class Client:
                    id: Optional[str] = None) -> Dict[str, Any]:
         return self._sector(target, "get", name=name, id=id)
 
-    def create_sector(self, target: Target, name: str) -> Dict[str, Any]:
-        return self._sector(target, "create", name=name)
+    def create_sector(self, target: Target, name: str, *,
+                      expected_binding_id: Optional[str] = None) -> Dict[str, Any]:
+        return self._sector(target, "create", name=name, expectedBindingId=expected_binding_id)
 
     def rename_sector(self, target: Target, new_name: str, *, name: Optional[str] = None,
                       id: Optional[str] = None) -> Dict[str, Any]:
         return self._sector(target, "rename", name=name, id=id, newName=new_name)
 
     def delete_sector(self, target: Target, *, name: Optional[str] = None,
-                      id: Optional[str] = None) -> Dict[str, Any]:
-        return self._sector(target, "delete", name=name, id=id)
+                      id: Optional[str] = None, expected_binding_id: Optional[str] = None) -> Dict[str, Any]:
+        return self._sector(target, "delete", name=name, id=id, expectedBindingId=expected_binding_id)
 
     def update_sector(self, target: Target, *, mode: Literal["add", "remove", "replace", "clear"],
                       name: Optional[str] = None, id: Optional[str] = None,
                       codes: Optional[Sequence[str]] = None,
-                      create_if_missing: bool = False) -> Dict[str, Any]:
+                      create_if_missing: bool = False,
+                      expected_binding_id: Optional[str] = None) -> Dict[str, Any]:
         return self._sector(target, "update", name=name, id=id, mode=mode,
-                            codes=codes, createIfMissing=create_if_missing)
+                            codes=codes, createIfMissing=create_if_missing, expectedBindingId=expected_binding_id)
 
     def close(self) -> None:
         self._closed = True

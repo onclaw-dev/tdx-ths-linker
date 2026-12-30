@@ -7,12 +7,20 @@ namespace sectors {
 std::string Market(const std::string& code) {
   Require(code.size() == 6 &&
           code.find_first_not_of("0123456789") == std::string::npos);
-  if (code[0] == '6' || code.substr(0, 2) == "11") return "SH";
+  if (code[0] == '6' || code.substr(0, 2) == "11" ||
+      code.substr(0, 3) == "588" || code.substr(0, 3) == "589")
+    return "SH";
   if (code[0] == '0' || code[0] == '3' || code.substr(0, 2) == "12")
     return "SZ";
   if (code[0] == '4' || code[0] == '8' || code.substr(0, 2) == "92")
     return "BJ";
   throw Error("unsupported_market");
+}
+bool ValidSectorName(const std::string& name) {
+  return !name.empty() && name.size() <= 128 && name.front() != ' ' &&
+         name.back() != ' ' &&
+         std::none_of(name.begin(), name.end(),
+                      [](unsigned char c) { return c < 32; });
 }
 namespace {
 Codes Minus(const Codes& a, const Codes& b) {
@@ -33,12 +41,7 @@ JsonObject Info(const Group& g) {
   Put(obj, L"name", g.name);
   return obj;
 }
-bool Valid(const std::string& name) {
-  return !name.empty() && name.size() <= 128 && name.front() != ' ' &&
-         name.back() != ' ' &&
-         std::none_of(name.begin(), name.end(),
-                      [](unsigned char c) { return c < 32; });
-}
+
 Group Resolve(const std::vector<Group>& groups, const std::string& id,
               const std::string& name) {
   Group found;
@@ -61,7 +64,7 @@ JsonObject Execute(Provider& p, JsonObject q, const std::string& prefix,
   const bool create =
       q.HasKey(L"createIfMissing") && q.GetNamedBoolean(L"createIfMissing");
   Require(target == "tdx" || target == "ths");
-  Require(Valid(prefix), "sector_disabled");
+  Require(ValidSectorName(prefix), "sector_disabled");
   Require(action == "list" || action == "get" || action == "create" ||
           action == "delete" || action == "rename" || action == "update");
   for (auto field : q) {
@@ -76,10 +79,10 @@ JsonObject Execute(Provider& p, JsonObject q, const std::string& prefix,
   const bool write = action != "list" && action != "get";
   Require(!write || writable, "sector_read_only");
   auto allowed = [&](const std::string& s) {
-    return Valid(s) && s.rfind(prefix, 0) == 0;
+    return ValidSectorName(s) && s.rfind(prefix, 0) == 0;
   };
   if (action != "list")
-    Require((Valid(id) && name.empty()) || (id.empty() && allowed(name)));
+    Require((ValidSectorName(id) && name.empty()) || (id.empty() && allowed(name)));
   if (action == "rename") {
     Require(target == "tdx", "unsupported_sector_operation");
     Require(allowed(next));

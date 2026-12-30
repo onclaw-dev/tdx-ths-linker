@@ -69,14 +69,26 @@ export interface LinkerConnectionResult {
   writableTargets?: LinkerTarget[];
 }
 
+export type SectorInitialization = {
+  /** Only groups whose names start with this prefix are accessible. Defaults to "LK". */
+  prefix?: string;
+  /** Allow changes within the prefix. Defaults to false on every initialization. */
+  writable?: boolean;
+} & (
+  | { target: "tdx"; path?: string }
+  | { target: "ths"; username: string; password: string; rememberPassword?: boolean; cookie?: never }
+  | { target: "ths"; cookie: string; username?: never; password?: never; rememberPassword?: never }
+);
+export interface SectorAuthState { target: LinkerTarget; authenticated: boolean }
 export interface Sector { id: string; name: string }
-export interface SectorSelector { target: LinkerTarget; id?: string; name?: string }
+export interface SectorSelector { expectedBindingId?: string; target: LinkerTarget; id?: string; name?: string }
 export interface SectorUpdate extends SectorSelector {
   mode: "add" | "remove" | "replace" | "clear";
   codes?: readonly string[];
   createIfMissing?: boolean;
 }
 export interface SectorResult extends Sector {
+  bindingId?: string;
   target: LinkerTarget;
   verified: boolean;
   created: boolean;
@@ -94,9 +106,11 @@ export interface SectorUpdateResult extends SectorResult {
 }
 
 export interface OnclawClient {
-  listSectors: (target: LinkerTarget) => Promise<{target: LinkerTarget; sectors: Sector[]; verificationScope?: "disk"}>;
+  initializeSector: (input: SectorInitialization) => Promise<SectorAuthState & { bindingId?: string }>;
+  getSectorAuthState: (target: LinkerTarget) => Promise<SectorAuthState>;
+  listSectors: (target: LinkerTarget) => Promise<{target: LinkerTarget; sectors: Sector[]; bindingId?: string; verificationScope?: "disk"}>;
   getSector: (selector: SectorSelector) => Promise<SectorResult & { codes: string[] }>;
-  createSector: (input: {target: LinkerTarget; name: string}) => Promise<SectorResult>;
+  createSector: (input: {target: LinkerTarget; name: string; expectedBindingId?: string}) => Promise<SectorResult>;
   renameSector: (input: SectorSelector & {newName: string}) => Promise<SectorResult>;
   deleteSector: (selector: SectorSelector) => Promise<SectorResult>;
   updateSector: (input: SectorUpdate) => Promise<SectorUpdateResult>;

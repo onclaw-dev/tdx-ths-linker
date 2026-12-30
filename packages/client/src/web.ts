@@ -179,7 +179,7 @@ export function createWebLinker(options: WebLinkerOptions = {}): WebLinker {
       return Promise.resolve({
         ok: false,
         status: "license_required",
-        message: "GPLv3 license acceptance is required before initialization",
+        message: "Apache 2.0 license acceptance is required before initialization",
       });
     }
     if (!client.prepareConnection || !client.openAgent) {

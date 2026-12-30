@@ -65,7 +65,7 @@ InitResult Runtime::Init(bool licenseAccepted) {
     state_.message =
         licenseAccepted
             ? "onclaw-tdx-ths runtime initialized"
-            : "accept the noncommercial license before initialization";
+            : "accept the Apache 2.0 license before initialization";
     state_.ths.health = licenseAccepted ? "initializing" : "unavailable";
     state_.tdx.health = licenseAccepted ? "initializing" : "unavailable";
   }
@@ -88,7 +88,7 @@ InitResult Runtime::Init(bool licenseAccepted) {
   return {licenseAccepted, licenseAccepted ? "accepted" : "unaccepted",
           licenseAccepted
               ? "onclaw-tdx-ths runtime initialized"
-              : "accept the noncommercial license before initialization",
+              : "accept the Apache 2.0 license before initialization",
           licenseAccepted ? "initializing" : "unavailable"};
 }
 
