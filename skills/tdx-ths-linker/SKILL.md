@@ -1,6 +1,6 @@
 ---
 name: tdx-ths-linker
-description: Manage named TDX/THS custom groups and bulk security lists, inspect TDX/THS desktop state and explicitly link one or both applications to a user-provided six-digit code through the installed tdx-ths-linker driver. Use for TDX/THS diagnostics, current-code reads, or requested desktop code changes; do not use for market quotes or stock recommendations.
+description: Manage named TDX/THS custom groups and bulk security lists, inspect TDX/THS desktop state and explicitly link one or both applications to a user-provided security code through the installed tdx-ths-linker driver. Use for TDX/THS diagnostics, current-code reads, or requested desktop code changes; do not use for market quotes or stock recommendations.
 ---
 
 # TDX THS Linker
@@ -21,7 +21,7 @@ npx --no-install tdx-ths-linker --json doctor
 npx --no-install tdx-ths-linker --json state
 ```
 
-For a desktop code write, require a user-provided six-digit code and an explicit target. Treat “联动”, “双端”, or “both” as both endpoints only when the user clearly requests it.
+For a desktop code write, require a user-provided code and an explicit target. Accept six ASCII digits, 1A0001 or 1B0688 for all targets. Pass board codes unchanged. For THS alone also accept uppercase 1A or 1B followed by four ASCII digits. Treat “联动”, “双端”, or “both” as both endpoints only when the user clearly requests it.
 
 ```powershell
 npx --no-install tdx-ths-linker --json set 600825 --target tdx

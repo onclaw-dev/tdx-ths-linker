@@ -8,7 +8,7 @@ npx --no-install tdx-ths-linker [--json] state
 npx --no-install tdx-ths-linker [--json] set CODE --target tdx|ths|both
 ```
 
-Install the npm package in the current project before invoking it. Commands reuse the single loopback Agent, prefer a registered Web installation, or directly start the packaged bare Agent without registry changes. `CODE` is exactly six ASCII digits.
+Install the npm package in the current project before invoking it. Commands reuse the single loopback Agent, prefer a registered Web installation, or directly start the packaged bare Agent without registry changes. `CODE` accepts six ASCII digits, 1A0001 or 1B0688. THS alone accepts other uppercase 1A or 1B codes ending in four ASCII digits. TDX reads these two indices as 000001 and 000688, which also identify Shenzhen stocks. Pass board codes unchanged. ETF support is limited to TDX.
 
 ## Custom groups
 

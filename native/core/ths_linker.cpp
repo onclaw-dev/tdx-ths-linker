@@ -8,6 +8,22 @@
 namespace onclaw_tdx_ths {
 namespace {
 using Ms = std::chrono::milliseconds;
+unsigned char MarketPrefix(std::string_view code) {
+  const auto group = code.substr(0, 3);
+  if (ThsLinker::IsShanghaiIndex(code)) return 0x10;
+  if (group == "110" || group == "111" || group == "113" || group == "118")
+    return 0x13;
+  if (group == "123" || group == "127" || group == "128") return 0x23;
+  if (group == "399") return 0x20;
+  if (group == "881" || group == "885") return 0x30;
+  if (group == "899") return 0x90;
+
+  // Keep the original stock routing for other numeric codes, including 920.
+  if (code[0] == '6') return 0x11;
+  if (code[0] == '8' || code[0] == '4' || code[0] == '9') return 0x97;
+  return 0x21;
+}
+
 struct WindowSearch {
   DWORD pid;
   std::vector<HWND> windows;
@@ -31,6 +47,12 @@ BOOL CALLBACK FindWindowCallback(HWND window, LPARAM value) {
   return TRUE;
 }
 }  // namespace
+
+bool ThsLinker::IsShanghaiIndex(std::string_view code) {
+  return code.size() == 6 && code[0] == '1' &&
+         (code[1] == 'A' || code[1] == 'B') &&
+         code.find_first_not_of("0123456789", 2) == std::string_view::npos;
+}
 
 ThsLinker::~ThsLinker() {
   // All workers have stopped. A timed-out receiver may still use its payload.
@@ -145,12 +167,7 @@ bool ThsLinker::ExecuteThsAttempt(std::uint32_t timeoutMs,
   }
   dispatchIdentity_ = thsWriteSession_.creationTime;
   const auto window = static_cast<HWND>(thsWriteSession_.window);
-  const unsigned char prefix =
-      code[0] == '6'
-          ? 0x11
-          : ((code[0] == '8' || code[0] == '4' || code[0] == '9') ? 0x97
-                                                                  : 0x21);
-  std::vector<unsigned char> payload{prefix};
+  std::vector<unsigned char> payload{MarketPrefix(code)};
   payload.insert(payload.end(), code.begin(), code.end());
   payload.push_back(0);
   const auto remote = VirtualAllocEx(process, nullptr, payload.size(),

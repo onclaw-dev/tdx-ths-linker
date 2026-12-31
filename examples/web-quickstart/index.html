@@ -172,7 +172,7 @@
         <div class="card-head"><div><p class="eyebrow">Manual control</p><h2 id="manual-title">读取与设置代码</h2><p class="card-description">连接成功后，可分别向两个客户端提交代码。</p></div></div>
         <div class="card-body">
           <div class="control-grid">
-            <div class="field"><label for="code">六位股票代码</label><input id="code" type="text" inputmode="numeric" autocomplete="off" maxlength="6" value="600825"></div>
+            <div class="field"><label for="code">六位证券代码</label><input id="code" type="text" autocomplete="off" maxlength="6" value="600825"></div>
             <div class="button-row">
               <button id="set-tdx" class="button button-secondary" disabled>提交 TDX</button>
               <button id="set-ths" class="button button-secondary" disabled>提交 THS</button>
@@ -202,7 +202,7 @@
   </div>
 
   <script type="module">
-    import { createStockLinkRuntime, createWebLinker } from "https://cdn.jsdelivr.net/npm/tdx-ths-linker@0.2.7/dist/index.mjs";
+    import { createStockLinkRuntime, createWebLinker } from "https://cdn.jsdelivr.net/npm/tdx-ths-linker@0.2.8/dist/index.mjs";
 
     const INSTALLER_URL = "https://github.com/onclaw-dev/tdx-ths-linker/releases/latest/download/onclaw-tdx-ths-setup-win-x64.exe";
     const byId = (id) => document.getElementById(id);
@@ -268,7 +268,8 @@
 
     const submitCode = async (target) => {
       const code = byId("code").value.trim();
-      if (!/^\d{6}$/.test(code)) { setConnection("请输入六位股票代码", "danger"); return; }
+      const pattern = target === "ths" ? /^(?:\d{6}|1[AB]\d{4})$/ : /^(?:\d{6}|1A0001|1B0688)$/;
+      if (!pattern.test(code)) { setConnection("请输入六位数字、1A0001 或 1B0688。同花顺还支持 1A 或 1B 加四位数字", "danger"); return; }
       setConnection(`正在提交至 ${target.toUpperCase()}…`, "working");
       const command = await web.client.setCode(target, code);
       if (!command.accepted) throw new Error(`${target.toUpperCase()} 拒绝设置：${command.message}`);

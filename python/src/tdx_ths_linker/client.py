@@ -9,6 +9,15 @@ from .contracts import CommandResult, EndpointState, InitResult, RuntimeState, T
 from .exceptions import AgentConnectionError, ClientClosedError
 
 
+def _validate_set_code(target: str, code: str) -> None:
+    if isinstance(code, str) and len(code) == 6 and code.isascii():
+        if code.isdigit() or code in {"1A0001", "1B0688"}:
+            return
+        if target == "ths" and code.startswith(("1A", "1B")) and code[2:].isdigit():
+            return
+    raise ValueError("Use six ASCII digits, 1A0001 or 1B0688. THS also accepts 1A/1B plus four digits.")
+
+
 class HttpTransport:
     def __init__(self, base_url: str = "http://127.0.0.1:17654") -> None:
         self.base_url = base_url.rstrip("/")
@@ -115,8 +124,7 @@ class Client:
         self._require_open()
         if target not in {"tdx", "ths"}:
             raise ValueError("target must be 'tdx' or 'ths'")
-        if len(code) != 6 or not code.isascii() or not code.isdigit():
-            raise ValueError("stock code must be six ASCII digits")
+        _validate_set_code(target, code)
         request_id = f"request-{uuid.uuid4().hex}"
         value = self._transport.request(
             "/v1/set-code",

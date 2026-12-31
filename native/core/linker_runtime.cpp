@@ -135,9 +135,16 @@ CommandResult Runtime::Queue(const std::string& target, const std::string& code,
     return {false, false,    "unavailable", target,
             code,  clientId, requestId,     state_.message};
   }
-  if (!SixDigits(code)) {
-    return {false, false,    "invalid_code", target,
-            code,  clientId, requestId,      "stock code must be six digits"};
+  const bool valid = target == "tdx"
+                         ? TdxLinker::StockMessage(code).has_value()
+                         : SixDigits(code) ||
+                               (target == "ths" && ThsLinker::IsShanghaiIndex(code));
+  if (!valid) {
+    const auto message = target == "ths"
+                             ? "expected six digits or 1A/1B plus four digits"
+                             : "expected six digits, 1A0001 or 1B0688";
+    return {false, false, "invalid_code", target, code, clientId, requestId,
+            message};
   }
   if (target != "ths" && target != "tdx") {
     return {false,    false,     "unsupported_target", target, code,

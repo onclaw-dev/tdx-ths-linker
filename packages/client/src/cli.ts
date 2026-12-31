@@ -1,4 +1,5 @@
 import type { LinkerRuntimeState, LinkerTarget, OnclawClient, SectorInitialization, SectorUpdate } from "./contracts";
+import { validSetCode } from "./market-codes";
 
 export const CLI_SCHEMA_VERSION = 1;
 export const CLI_EXIT = {
@@ -123,8 +124,9 @@ function parseArguments(argv: string[]): ParsedArguments {
       throw new CliError(CLI_EXIT.usage, "invalid_usage", `Unknown option: ${value}`);
   }
   if (command === "set") {
-    if (!parsed.code || !/^\d{6}$/.test(parsed.code)) throw new CliError(CLI_EXIT.usage, "invalid_usage", "code must be six ASCII digits");
     if (!parsed.target || !["tdx", "ths", "both"].includes(parsed.target)) throw new CliError(CLI_EXIT.usage, "invalid_usage", "set requires --target tdx|ths|both");
+    if (!parsed.code || !validSetCode(parsed.target, parsed.code))
+      throw new CliError(CLI_EXIT.usage, "invalid_usage", "Use six ASCII digits, 1A0001 or 1B0688. THS also accepts 1A/1B plus four digits.");
   }
   return parsed;
 }

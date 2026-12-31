@@ -69,7 +69,7 @@ class TestThsWindow {
       if (delay) Sleep(delay);
       if (lparam) {
         const auto payload = reinterpret_cast<const unsigned char*>(lparam);
-        std::memcpy(secondPollingCode, payload + 1, 6);
+        std::memcpy(secondPollingCode, payload, 8);
       }
       return 1;
     }
@@ -549,6 +549,68 @@ void TestProcessIdentityReplacementRecovery() {
                state.tdx.lastScanAt >= originalScan;
       },
       300ms));
+  runtime.Stop();
+}
+
+void TestTdxMarketCodes() {
+  using onclaw_tdx_ths::TdxLinker;
+  const std::pair<const char*, std::uint32_t> cases[] = {
+      {"600519", 7600519}, {"688981", 7688981}, {"000001", 6000001},
+      {"000688", 6000688}, {"300750", 6300750}, {"920799", 4920799},
+      {"111012", 7111012}, {"113050", 7113050}, {"127045", 6127045},
+      {"510300", 7510300}, {"159915", 6159915}, {"588000", 7588000},
+      {"1A0001", 7000001}, {"1B0688", 7000688}, {"999999", 7999999},
+      {"399006", 6399006}, {"399001", 6399001}, {"899050", 4899050},
+      {"880001", 7880001}, {"881359", 7881359}, {"881071", 7881071},
+      {"888001", 7888001}};
+  for (const auto& [code, expected] : cases)
+    assert(TdxLinker::StockMessage(code) == expected);
+  for (const auto code : {"1B0008", "1a0001", "12345", "1234567", "-12345"})
+    assert(!TdxLinker::StockMessage(code));
+
+  auto config = onclaw_tdx_ths::DefaultRuntimeConfig();
+  config.commandExecutor = [](const auto&, const auto&, auto*) { return true; };
+  onclaw_tdx_ths::Runtime runtime(config);
+  assert(runtime.Init(true).ok);
+  for (const auto code : {"1A0001", "1B0688"}) {
+    const auto result = runtime.Queue("tdx", code, "test", code);
+    assert(result.accepted && result.code == code);
+  }
+  assert(runtime.Queue("tdx", "1B0008", "test", "bad").status == "invalid_code");
+  runtime.Stop();
+}
+
+void TestThsMarketCodes() {
+  TestThsWindow window;
+  auto config = onclaw_tdx_ths::DefaultRuntimeConfig();
+  config.pollMs = config.burstWindowMs = 5;
+  config.payloadGraceMs = 50;
+  config.tdx.processes = {"__onclaw_missing_tdx__.exe"};
+  const auto exe = ExecutableName();
+  const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+  const auto address = reinterpret_cast<std::uintptr_t>(secondPollingCode);
+  config.ths = {"ths", {exe}, exe, "invalid-pattern",
+                {static_cast<std::uint32_t>(address - base)}, true};
+  onclaw_tdx_ths::Runtime runtime(config);
+  assert(runtime.Init(true).ok);
+  for (const auto code : {"1a0001", "1C0001", "1B000", "1A00001", "1B0x88"})
+    assert(runtime.Queue("ths", code, "test", code).status == "invalid_code");
+
+  const std::pair<const char*, unsigned char> cases[] = {
+      {"1A0001", 0x10}, {"1B0688", 0x10}, {"600519", 0x11}, {"688981", 0x11},
+      {"110001", 0x13}, {"111012", 0x13}, {"113050", 0x13}, {"118001", 0x13},
+      {"399006", 0x20}, {"399001", 0x20}, {"000001", 0x21}, {"300750", 0x21},
+      {"123001", 0x23}, {"127045", 0x23}, {"128001", 0x23}, {"881157", 0x30},
+      {"885942", 0x30}, {"899050", 0x90}, {"920799", 0x97}};
+  for (const auto& [code, prefix] : cases) {
+    assert(runtime.Queue("ths", code, "test", code).accepted);
+    assert(WaitUntil([&] {
+      const auto state = runtime.Snapshot().ths;
+      return state.available && state.code == code;
+    }, 500ms));
+    assert(static_cast<unsigned char>(secondPollingCode[0]) == prefix);
+    assert(std::memcmp(secondPollingCode + 1, code, 7) == 0);
+  }
   runtime.Stop();
 }
 
@@ -1116,6 +1178,10 @@ int main() {
   TestThsBoundedDispatchRecovery();
   std::cerr << "TestProcessIdentityReplacementRecovery\n";
   TestProcessIdentityReplacementRecovery();
+  std::cerr << "TestTdxMarketCodes\n";
+  TestTdxMarketCodes();
+  std::cerr << "TestThsMarketCodes\n";
+  TestThsMarketCodes();
   std::cerr << "TestThsWriteHandleReuseAndTimeoutCleanup\n";
   TestThsWriteHandleReuseAndTimeoutCleanup();
   std::cerr << "TestScanYieldsToPendingWrite\n";

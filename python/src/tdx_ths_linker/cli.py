@@ -5,7 +5,7 @@ from dataclasses import asdict
 
 from . import __version__
 from .bootstrap import ensure_agent
-from .client import Client
+from .client import Client, _validate_set_code
 
 
 def build_parser():
@@ -94,8 +94,7 @@ def run(argv=None) -> int:
                 elif args.command == "state":
                     data = asdict(state)
                 else:
-                    if len(args.code) != 6 or not args.code.isascii() or not args.code.isdigit():
-                        raise ValueError("code must be six ASCII digits")
+                    _validate_set_code(args.target, args.code)
                     targets = ("tdx", "ths") if args.target == "both" else (args.target,)
                     unavailable = [target for target in targets if not getattr(state, target).available]
                     if unavailable:

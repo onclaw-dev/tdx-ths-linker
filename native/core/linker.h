@@ -1,4 +1,6 @@
 #pragma once
+#include <string_view>
+
 #include "linker_runtime.h"
 namespace onclaw_tdx_ths {
 using TimePoint = std::chrono::steady_clock::time_point;
@@ -97,6 +99,7 @@ class Linker {
 
 class TdxLinker final : public Linker {
  public:
+  static std::optional<std::uint32_t> StockMessage(std::string_view code);
   explicit TdxLinker(const RuntimeConfig& c) : Linker(c, c.tdx, 1, true) {}
   bool Dispatch(const std::string&, std::string*, std::uint32_t*,
                 std::uint64_t&) override;
@@ -110,6 +113,7 @@ class ThsLinker final : public Linker {
  public:
   explicit ThsLinker(const RuntimeConfig& c) : Linker(c, c.ths, 2, false) {}
   ~ThsLinker() override;
+  static bool IsShanghaiIndex(std::string_view code);
   bool Dispatch(const std::string&, std::string*, std::uint32_t*,
                 std::uint64_t&) override;
   TimePoint NextCleanup() const override;
@@ -117,6 +121,9 @@ class ThsLinker final : public Linker {
 
  private:
   std::string Decode(const char* data, std::size_t size) const override {
+    if (size >= 8 && data[0] == 0x10 && data[7] == '\0' &&
+        IsShanghaiIndex(std::string_view(data + 1, 6)))
+      return std::string(data + 1, 6);
     return Digits(data, size, false, true);
   }
   struct WriteSession {

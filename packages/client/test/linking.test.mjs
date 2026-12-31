@@ -72,6 +72,22 @@ test("THS to TDX establishes a baseline then forwards only later changes", async
   assert.equal(fake.writes.length, 1);
 });
 
+test("THS forwards index aliases, colliding stocks and board codes to TDX", async () => {
+  const fake = fakeClient([
+    state("000001", "000001"),
+    state("000001", "1A0001"),
+    state("000001", "000001"),
+    state("000001", "1B0688"),
+    state("000688", "000688"),
+    state("000688", "881359"),
+    state("881359", "1B0008"),
+    state("881359", "111012"),
+  ]);
+  const runtime = createStockLinkRuntime({ client: fake.client, mode: "ths-to-tdx" });
+  for (let i = 0; i < 8; i++) await runtime.pollNow();
+  assert.deepEqual(fake.writes, ["1A0001", "000001", "1B0688", "000688", "881359", "111012"].map(code => ["tdx", code]));
+});
+
 test("source recovery and direction changes establish new baselines", async () => {
   const fake = fakeClient([
     state("000001", "600000"),

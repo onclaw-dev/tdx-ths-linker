@@ -54,6 +54,23 @@ const run = async (argv, states = [state()]) => {
   return { exitCode, envelope: output.length ? JSON.parse(output.at(-1)) : undefined, writes, reads: index };
 };
 
+test("Verified Shanghai indices support TDX, THS and both", async () => {
+  for (const code of ["1A0001", "1B0688"]) {
+    const result = await run(["--json", "set", code, "--target", "ths"]);
+    assert.equal(result.exitCode, CLI_EXIT.ok);
+    assert.deepEqual(result.writes, [["ths", code]]);
+  }
+  const tdx = await run(["--json", "set", "1A0001", "--target", "tdx"]);
+  assert.deepEqual(tdx.writes, [["tdx", "1A0001"]]);
+  const both = await run(["--json", "set", "1B0688", "--target", "both"]);
+  assert.deepEqual(both.writes, [["tdx", "1B0688"], ["ths", "1B0688"]]);
+  for (const [target, code] of [["tdx", "1B0008"], ["both", "1B0008"], ["ths", "1C0001"], ["ths", "1A000X"]]) {
+    const result = await run(["--json", "set", code, "--target", target]);
+    assert.equal(result.exitCode, CLI_EXIT.usage);
+    assert.deepEqual(result.writes, []);
+  }
+});
+
 test("CLI doctor works without a flag and still accepts legacy invocations", async () => {
   const direct = await run(["--json", "doctor"]);
   const legacy = await run(["--json", "--accept-license", "doctor"]);

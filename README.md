@@ -2,7 +2,7 @@
 
 在 Windows x64 上读取通达信和同花顺当前显示的代码，或从网页、脚本和命令行切换到指定证券。项目不提供行情、证券推荐或交易功能。
 
-0.2.4 及更早版本存在稳定性问题。0.2.5 简化了联动协议并引入自定义板块，0.2.6 增加了独立的板块认证。**0.2.7** 支持恢复连接、变更配置和清除认证，请同步升级 Agent 和 SDK。
+0.2.4 及更早版本存在稳定性问题。0.2.5 简化了联动协议并引入自定义板块，0.2.6 增加了独立的板块认证。0.2.7 支持恢复连接、变更配置和清除认证。**0.2.8** 扩展了可转债、指数和板块联动，并支持通达信 ETF。请同步升级 Agent 和 SDK。
 
 ![通达信与同花顺联动预览](https://raw.githubusercontent.com/onclaw-dev/tdx-ths-linker/main/imgs/preview6.png)
 
@@ -44,12 +44,36 @@ TDX / THS Linker 是开源、免费的本地工具，不提供行情数据、证
 ```http
 GET http://127.0.0.1:17654/v1/health
 
-{"ok":true,"protocolVersion":1,"agentVersion":"0.2.7","writableTargets":["tdx","ths"],"writeAuthorized":true}
+{"ok":true,"protocolVersion":1,"agentVersion":"0.2.8","writableTargets":["tdx","ths"],"writeAuthorized":true}
 ```
 
 ## 联动
 
-打开目标软件，初始化后查询状态。证券代码用六位数字字符串传递，保留前导零。同花顺内部代码 `0881283` 读作 `881283`。切换支持 A 股和可转债。
+打开目标软件，初始化后查询状态。`/v1/set-code` 的 `code` 是六位字符串。
+
+| 品种 | 代码开头或完整代码 | 通达信前缀 | 同花顺首字节 |
+|---|---|---|---|
+| 沪市股票（含科创板） | 6 | 支持 | 支持 |
+| 深市股票（含创业板） | 00、30 | 支持 | 支持 |
+| 北证股票 | 920 | 支持 | 支持 |
+| 沪市可转债 | 110、111、113、118 | 支持 | 支持 |
+| 深市可转债 | 123、127、128 | 支持 | 支持 |
+| 沪市 ETF | 50、51、52、56、58 | 支持 | 暂不支持 |
+| 深市 ETF | 15、16、18 | 支持 | 暂不支持 |
+| 沪市指数 | `1A0001`、`1B0688` | 转换为 `000001`、`000688` | 支持 |
+| 深市指数 | 399 | 支持 | 支持 |
+| 北证指数 | 899 | 支持 | 支持 |
+| 通达信板块 | 880、881、888 | 支持 | — |
+| 同花顺行业及概念板块 | 881、885 | — | 支持 |
+
+```sh
+tdx-ths-linker --json set 881359 --target tdx
+tdx-ths-linker --json set 885942 --target ths
+tdx-ths-linker --json set 510300 --target tdx
+tdx-ths-linker --json set 1B0688 --target both
+```
+
+直接传入 `000001`、`000688` 时按深市股票处理。通达信也可使用 `999999` 设置上证指数。通达信回读只包含数字，`000001`、`000688` 无法单凭代码区分沪市指数和深市股票，反向跟随时不会自动还原指数别名。
 
 **初始化联动**
 
@@ -396,7 +420,7 @@ Start-Process .\linker-setup.exe -Wait
 <button id="connect">连接并读取状态</button>
 <pre id="output"></pre>
 <script type="module">
-  import { createWebLinker } from "https://cdn.jsdelivr.net/npm/tdx-ths-linker@0.2.7/dist/index.mjs";
+  import { createWebLinker } from "https://cdn.jsdelivr.net/npm/tdx-ths-linker@0.2.8/dist/index.mjs";
 
   const web = createWebLinker();
   const output = document.querySelector("#output");

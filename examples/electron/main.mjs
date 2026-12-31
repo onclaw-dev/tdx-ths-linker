@@ -21,7 +21,8 @@ ipcMain.handle("linker:initialize", (_event, accepted) => client.initialize(acce
 ipcMain.handle("linker:get-state", () => client.getState());
 ipcMain.handle("linker:set-code", (_event, target, code) => {
   if (target !== "tdx" && target !== "ths") throw new Error("target must be tdx or ths");
-  if (typeof code !== "string" || !/^\d{6}$/.test(code)) throw new Error("code must be six digits");
+  const pattern = target === "ths" ? /^(?:\d{6}|1[AB]\d{4})$/ : /^(?:\d{6}|1A0001|1B0688)$/;
+  if (typeof code !== "string" || !pattern.test(code)) throw new Error("Invalid code for target");
   return client.setCode(target, code);
 });
 ipcMain.handle("linker:set-mode", (_event, mode) => {

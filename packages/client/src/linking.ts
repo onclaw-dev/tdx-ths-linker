@@ -4,6 +4,7 @@ import type {
   LinkerTarget,
   OnclawClient,
 } from "./contracts";
+import { tdxIndexCode, validSetCode } from "./market-codes";
 
 export type StockLinkMode = "off" | "read-only" | "ths-to-tdx" | "tdx-to-ths";
 
@@ -24,8 +25,6 @@ export interface StockLinkRuntime {
   getMode: () => StockLinkMode;
   isRunning: () => boolean;
 }
-
-const validCode = (code: string): boolean => /^\d{6}$/.test(code);
 
 const direction = (mode: StockLinkMode): [LinkerTarget, LinkerTarget] | undefined => {
   if (mode === "ths-to-tdx") return ["ths", "tdx"];
@@ -62,7 +61,7 @@ export function createStockLinkRuntime(options: StockLinkRuntimeOptions): StockL
     const [sourceName, destinationName] = targets;
     const source = state[sourceName];
     const destination = state[destinationName];
-    if (!source.available || !validCode(source.code)) {
+    if (!source.available || !validSetCode(sourceName, source.code)) {
       resetBaseline();
       return;
     }
@@ -73,8 +72,11 @@ export function createStockLinkRuntime(options: StockLinkRuntimeOptions): StockL
     }
     if (source.code === sourceCode) return;
 
+    // TDX reports the same digits for a Shanghai index and a Shenzhen stock.
+    const leavingIndex = destinationName === "tdx" && tdxIndexCode(sourceCode) === source.code;
     sourceCode = source.code;
-    if (destination.available && destination.code === source.code) return;
+    if (!validSetCode(destinationName, source.code)) return;
+    if (!leavingIndex && destination.available && destination.code === source.code) return;
     const result = await options.client.setCode(destinationName, source.code);
     options.onCommand?.(result);
   };
