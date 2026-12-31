@@ -142,3 +142,34 @@ test("CLI reports partial updates with failed codes", async () => {
   assert.equal(body.createIfMissing,true);
   assert.deepEqual(output[0].error.details.failed,["000001"]);
 });
+
+test("initialize update targets the reviewed THS session without exposing a login", async () => {
+  const client = createAgentClient({fetch: async (_, init) => {
+    assert.deepEqual(JSON.parse(init.body), { action: "initialize", mode: "update", rememberPassword: false, target: "ths", expectedBindingId: "reviewed" });
+    return Response.json({ target: "ths", passwordSaved: false });
+  }});
+  let output;
+  assert.equal(await runCli(["--json", "sector", "initialize", "--target", "ths"],
+    { readInput: async () => JSON.stringify({mode:"update", rememberPassword:false, expectedBindingId:"reviewed"}),
+      stdout: line => { output = JSON.parse(line); }, clientFactory: () => client }), 0);
+  assert.equal(output.data.passwordSaved, false);
+});
+
+test("restore, plan bindings and clear are scoped per target", async () => {
+  const calls = [];
+  const client = createAgentClient({fetch: async (_, init) => {
+    const body = JSON.parse(init.body);
+    calls.push(body);
+    return Response.json(body.mode === "clear" ? {status:"unconfigured"} :
+      {bindingId: body.action === "authState" ? "other" : body.target});
+  }});
+  for (const target of ["tdx","ths"]) await client.initializeSector({target, mode:"restore"});
+  await client.getSectorAuthState("tdx");
+  await client.renameSector({target:"tdx", id:"1", newName:"LK1"});
+  await client.deleteSector({target:"tdx", id:"1", expectedBindingId:"original"});
+  await client.initializeSector({target:"tdx", mode:"clear", expectedBindingId:"tdx"});
+  await client.createSector({target:"tdx", name:"LK1"});
+  await client.createSector({target:"ths", name:"LK1"});
+  assert.deepEqual(calls[0], {action:"initialize",target:"tdx",mode:"restore"});
+  assert.deepEqual(calls.slice(3).map(c => c.expectedBindingId), ["tdx","original","tdx",undefined,"ths"]);
+});

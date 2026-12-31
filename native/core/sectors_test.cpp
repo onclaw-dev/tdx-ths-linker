@@ -1,5 +1,6 @@
 #include <windows.h>
 #include "sectors.h"
+#include "ths_session.h"
 
 #include <cstdlib>
 using namespace sectors;
@@ -56,11 +57,55 @@ void TestProtocols() {
   Check(Execute(*ths, q, "LK", true).GetNamedBoolean(L"verified") &&
         stage == 2);
 }
+void TestSessionLifecycle() {
+  int status;
+  auto call = [&](JsonObject request) {
+    return JsonObject::Parse(to_hstring(Dispatch(to_string(request.Stringify()), status)));
+  };
+  auto state = JsonObject::Parse(LR"({"action":"authState","target":"ths"})");
+  Check(Field(call(state), L"status") == "unconfigured");
+  std::string binding;
+  {
+    // Expired ticket and future retry deadline keep the fixture offline.
+    ths::Store store;
+    store.Install({"123", "userid=123", 1}, "fixture", "secret", "QA", true, "password");
+    store.record.retryAt = 4102444800LL;
+    store.Save();
+    binding = store.record.binding;
+  }
+  auto request = JsonObject::Parse(
+      LR"({"action":"initialize","target":"ths","mode":"restore"})");
+  auto restored = call(request);
+  Check(Field(restored, L"status") == "unavailable" &&
+        Field(restored, L"bindingId") == binding &&
+        restored.GetNamedBoolean(L"passwordSaved") &&
+        !restored.HasKey(L"password") && !restored.HasKey(L"cookie") &&
+        !restored.HasKey(L"username") && !restored.HasKey(L"account"));
+  Put(request, L"mode", "update");
+  request.SetNamedValue(L"rememberPassword", JsonValue::CreateBooleanValue(false));
+  Check(Field(call(request), L"error") == "ths_binding_required");
+  Put(request, L"expectedBindingId", binding);
+  auto forgotten = call(request);
+  Check(Field(forgotten, L"status") == "login_required" &&
+        !forgotten.GetNamedBoolean(L"passwordSaved") &&
+        Field(forgotten, L"prefix") == "QA" && forgotten.GetNamedBoolean(L"writable"));
+  request.Remove(L"rememberPassword");
+  Put(request, L"prefix", "DEV");
+  auto changed = call(request);
+  Check(Field(changed, L"bindingId") != binding);
+  request.Remove(L"prefix");
+  Put(request, L"mode", "clear");
+  Check(Field(call(request), L"error") == "ths_binding_changed");
+  Put(request, L"expectedBindingId", Field(changed, L"bindingId"));
+  Check(Field(call(request), L"status") == "unconfigured");
+  Check(!call(state).GetNamedBoolean(L"configured"));
+}
 void TestTdxFiles();
 int main() {
   winrt::init_apartment();
   TestProtocols();
   TestTdxFiles();
+  TestSessionLifecycle();
   Check(ParseThsCodes(JsonObject::Parse(
             LR"({"num":4,"content":"111001|123001|588001|589001,19|35|20|20"})")) ==
         Codes({"111001", "123001", "588001", "589001"}));
@@ -152,6 +197,10 @@ int main() {
       {R"({"target":"ths","action":"initialize","cookie":"userid=1","password":"bad"})",
        R"({"target":"ths","action":"initialize","username":"fake","password":"fake","rememberPassword":"true"})",
        R"({"target":"tdx","action":"initialize","cookie":"bad"})",
+       R"({"target":"tdx","action":"initialize","mode":"replace"})",
+       R"({"target":"tdx","action":"initialize","mode":"restore","path":""})",
+       R"({"target":"ths","action":"initialize","mode":"update","rememberPassword":true})",
+       R"({"target":"ths","action":"initialize","mode":"clear","cookie":"bad"})",
        R"({"target":"ths","action":"authState","username":"fake"})"}) {
     Check(Dispatch(body, status) == R"({"error":"invalid_sector_request"})");
   }

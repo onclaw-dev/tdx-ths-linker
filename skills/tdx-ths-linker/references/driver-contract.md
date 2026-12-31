@@ -66,10 +66,10 @@ In JSON mode stdout contains exactly one envelope. Do not parse human-readable o
 
 ## Submission results
 
-For THS groups, read the authorized scope first. Preserve the returned
+For both TDX and THS groups, read the authorized scope first. Preserve the returned
 `bindingId` with the plan and supply `--expected-binding-id` on each mutation.
 Stop on a missing or changed binding. Never attach a fresh binding to an old plan.
-If data.authenticated is false or login fails, ask the user to initialize the target in their own application.
+Check each target serially with sector auth-state after startup. If data.status is unavailable, keep cached results read-only and retry later. For unconfigured, login_required or interaction_required, ask the user to configure the target in their own application. Never clear or replace a session on detection failure.
 Never collect credentials, change settings or automatically replay uncertain writes.
 
 - Check `data.commands.<target>.accepted` for each requested target.

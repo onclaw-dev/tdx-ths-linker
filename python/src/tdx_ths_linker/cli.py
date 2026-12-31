@@ -29,7 +29,7 @@ def build_parser():
             selector.add_argument("--name")
             if action != "create":
                 selector.add_argument("--id")
-        if action in ("create", "update", "delete"):
+        if action in ("create", "update", "delete", "rename"):
             sub.add_argument("--expected-binding-id")
         if action == "rename":
             sub.add_argument("--new-name", required=True)
@@ -54,14 +54,17 @@ def run(argv=None) -> int:
                     if len(raw) > 65536:
                         raise ValueError()
                     fields = json.loads(raw)
-                    if not isinstance(fields, dict) or fields.keys() - {
-                        "username", "password", "cookie", "rememberPassword", "path", "prefix", "writable"
+                    if not isinstance(fields, dict) or None in fields.values() or fields.keys() - {
+                        "username", "password", "cookie", "rememberPassword", "path", "prefix", "writable",
+                        "mode", "expectedBindingId"
                     }:
                         raise ValueError()
                 except ValueError:
                     raise ValueError("Expected a JSON object on stdin without target") from None
                 if "rememberPassword" in fields:
                     fields["remember_password"] = fields.pop("rememberPassword")
+                if "expectedBindingId" in fields:
+                    fields["expected_binding_id"] = fields.pop("expectedBindingId")
                 options.update(fields)
             with Client() as client:
                 method = {"list": "list_sectors", "auth-state": "get_sector_auth_state"}.get(

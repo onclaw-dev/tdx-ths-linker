@@ -76,7 +76,7 @@ function parseSector(argv: string[]): ParsedArguments["sector"] {
   else {
     const name = take("--name"), id = take("--id");
     if (!!name === !!id) return usage("Specify --name or --id");
-    const expectedBindingId = target === "ths" && action !== "get" ? take("--expected-binding-id") : undefined;
+    const expectedBindingId = action !== "get" ? take("--expected-binding-id") : undefined;
     const selector = { expectedBindingId, target: target as LinkerTarget, name, id };
     if (action === "get") run = c => c.getSector(selector);
     else if (action === "delete") run = c => c.deleteSector(selector);

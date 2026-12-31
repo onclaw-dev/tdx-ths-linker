@@ -1,6 +1,6 @@
 {
   "name": "onclaw-tdx-ths",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "private": true,
   "description": "Apache-2.0 licensed Onclaw TDX/THS integration",
   "type": "module",

@@ -67,7 +67,7 @@ class Client:
             ensure_agent(base_url=base_url)
         self._transport = _transport or HttpTransport(base_url)
         self._client_id = client_id or f"python-{uuid.uuid4().hex}"
-        self._ths_binding: Optional[str] = None
+        self._sector_bindings: Dict[Target, str] = {}
         self._closed = False
         if license_accepted is not None:
             self.initialize(license_accepted)
@@ -143,22 +143,28 @@ class Client:
         self._require_open()
         body = {k: v for k, v in fields.items() if v is not None}
         read = action in ("list", "get")
-        if target == "ths" and action in ("create", "update", "delete", "rename") and self._ths_binding:
-            body.setdefault("expectedBindingId", self._ths_binding)
+        if action in ("create", "update", "delete", "rename") and target in self._sector_bindings:
+            body.setdefault("expectedBindingId", self._sector_bindings[target])
         result = self._transport.request("/v1/sector", "POST", {
             "action": action, "target": target, **body,
         })
-        if target == "ths" and (read or action == "initialize"):
-            self._ths_binding = result.get("bindingId")
+        if read or action == "initialize":
+            if result.get("bindingId"):
+                self._sector_bindings[target] = result["bindingId"]
+            else:
+                self._sector_bindings.pop(target, None)
         return result
 
     def initialize_sector(
         self, target: Target, *, path: Optional[str] = None,
+        mode: Optional[Literal["replace", "restore", "update", "clear"]] = None,
+        expected_binding_id: Optional[str] = None,
         username: Optional[str] = None, password: Optional[str] = None,
         remember_password: Optional[bool] = None, cookie: Optional[str] = None,
         prefix: Optional[str] = None, writable: Optional[bool] = None,
     ) -> Dict[str, Any]:
-        return self._sector(target, "initialize", path=path, username=username,
+        return self._sector(target, "initialize", path=path, mode=mode, username=username,
+                            expectedBindingId=expected_binding_id,
                             password=password, rememberPassword=remember_password,
                             cookie=cookie, prefix=prefix, writable=writable)
 
@@ -177,8 +183,9 @@ class Client:
         return self._sector(target, "create", name=name, expectedBindingId=expected_binding_id)
 
     def rename_sector(self, target: Target, new_name: str, *, name: Optional[str] = None,
-                      id: Optional[str] = None) -> Dict[str, Any]:
-        return self._sector(target, "rename", name=name, id=id, newName=new_name)
+                      id: Optional[str] = None, expected_binding_id: Optional[str] = None) -> Dict[str, Any]:
+        return self._sector(target, "rename", name=name, id=id, newName=new_name,
+                            expectedBindingId=expected_binding_id)
 
     def delete_sector(self, target: Target, *, name: Optional[str] = None,
                       id: Optional[str] = None, expected_binding_id: Optional[str] = None) -> Dict[str, Any]:

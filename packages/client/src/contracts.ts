@@ -69,17 +69,30 @@ export interface LinkerConnectionResult {
   writableTargets?: LinkerTarget[];
 }
 
-export type SectorInitialization = {
-  /** Only groups whose names start with this prefix are accessible. Defaults to "LK". */
-  prefix?: string;
-  /** Allow changes within the prefix. Defaults to false on every initialization. */
-  writable?: boolean;
-} & (
-  | { target: "tdx"; path?: string }
-  | { target: "ths"; username: string; password: string; rememberPassword?: boolean; cookie?: never }
-  | { target: "ths"; cookie: string; username?: never; password?: never; rememberPassword?: never }
-);
-export interface SectorAuthState { target: LinkerTarget; authenticated: boolean }
+type SectorScope = { prefix?: string; writable?: boolean };
+export type SectorInitialization =
+  | { target: LinkerTarget; mode: "restore" }
+  | { target: LinkerTarget; mode: "clear"; expectedBindingId: string }
+  | (SectorScope & { mode: "update"; expectedBindingId: string } & (
+      | { target: "tdx" }
+      | { target: "ths"; rememberPassword?: false }
+    ))
+  | (SectorScope & { expectedBindingId?: string } & (
+      | { target: "tdx"; mode?: never; path?: string }
+      | { target: "tdx"; mode: "replace"; path: string }
+      | { target: "ths"; mode?: "replace"; username: string; password: string; rememberPassword?: boolean; cookie?: never }
+      | { target: "ths"; mode?: "replace"; cookie: string; username?: never; password?: never; rememberPassword?: never }
+    ));
+export interface SectorAuthState extends SectorScope {
+  target: LinkerTarget;
+  authenticated: boolean;
+  configured?: boolean;
+  status?: "unconfigured" | "ready" | "unavailable" | "login_required" | "interaction_required";
+  authMethod?: "password" | "cookie";
+  explicitDirectory?: boolean;
+  passwordSaved?: boolean;
+  bindingId?: string;
+}
 export interface Sector { id: string; name: string }
 export interface SectorSelector { expectedBindingId?: string; target: LinkerTarget; id?: string; name?: string }
 export interface SectorUpdate extends SectorSelector {
@@ -106,7 +119,7 @@ export interface SectorUpdateResult extends SectorResult {
 }
 
 export interface OnclawClient {
-  initializeSector: (input: SectorInitialization) => Promise<SectorAuthState & { bindingId?: string }>;
+  initializeSector: (input: SectorInitialization) => Promise<SectorAuthState>;
   getSectorAuthState: (target: LinkerTarget) => Promise<SectorAuthState>;
   listSectors: (target: LinkerTarget) => Promise<{target: LinkerTarget; sectors: Sector[]; bindingId?: string; verificationScope?: "disk"}>;
   getSector: (selector: SectorSelector) => Promise<SectorResult & { codes: string[] }>;

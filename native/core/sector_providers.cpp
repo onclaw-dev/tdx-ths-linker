@@ -28,10 +28,8 @@ std::string Scalar(JsonObject obj, const wchar_t* key) {
   if (v.ValueType() == JsonValueType::Number) return to_string(v.Stringify());
   return to_string(v.GetString());
 }
-fs::path TdxHome(const std::string& path,
-                 const std::function<std::wstring()>& linked) {
-  auto home =
-      path.empty() ? fs::path(linked ? linked() : L"") : fs::u8path(path);
+fs::path TdxHome(const std::string& path) {
+  auto home = fs::u8path(path);
   if (home.empty()) return {};
   Require(path.find('\0') == std::string::npos && home.is_absolute() &&
               home.root_name().native().size() == 2 &&
@@ -143,11 +141,19 @@ Codes ParseThsCodes(JsonObject row) {
   return result;
 }
 namespace {
-JsonObject State(const std::string& target, bool authenticated) {
+void SetFlag(JsonObject out, const wchar_t* name, bool value) {
+  out.SetNamedValue(name, JsonValue::CreateBooleanValue(value));
+}
+JsonObject State(const std::string& target, const std::string& status,
+                 const std::string& binding, const std::string& prefix, bool write) {
   JsonObject out;
   Put(out, L"target", target);
-  out.SetNamedValue(L"authenticated",
-                    JsonValue::CreateBooleanValue(authenticated));
+  Put(out, L"status", status);
+  Put(out, L"prefix", prefix);
+  if (!binding.empty()) Put(out, L"bindingId", binding);
+  SetFlag(out, L"configured", !binding.empty());
+  SetFlag(out, L"authenticated", status == "ready");
+  SetFlag(out, L"writable", write);
   return out;
 }
 bool Flag(JsonObject q, const wchar_t* key) {
@@ -155,26 +161,59 @@ bool Flag(JsonObject q, const wchar_t* key) {
   Require(q.GetNamedValue(key).ValueType() == JsonValueType::Boolean);
   return q.GetNamedBoolean(key);
 }
+std::string ThsStatus(ths::Store& store) {
+  auto& r = store.record;
+  if (r.ticket.user.empty()) return "unconfigured";
+  if (r.blocked) return "interaction_required";
+  try {
+    ThsProvider(ths::ManagedCall(store))->List();
+    return "ready";
+  } catch (const Error& e) {
+    std::string reason = e.what();
+    if (reason == "ths_login_required") return "login_required";
+    if (reason == "ths_interaction_required") return "interaction_required";
+    if (reason == "ths_network_error" || reason == "ths_http_error" ||
+        reason == "ths_batch_timeout" || reason == "ths_retry_later" ||
+        reason == "ths_request_rejected" || reason == "ths_invalid_response")
+      return "unavailable";
+    throw;
+  }
+}
+
 JsonObject Run(JsonObject q, const std::function<std::wstring()>& linked) {
   auto target = Field(q, L"target"), action = Field(q, L"action");
   Require(target == "tdx" || target == "ths");
-  bool init = action == "initialize", state = action == "authState";
-  bool cookie = q.HasKey(L"cookie");
+  const bool init = action == "initialize", state = action == "authState";
+  const bool legacy = init && !q.HasKey(L"mode");
+  const auto mode = init ? Field(q, L"mode") : "";
+  const bool replace = legacy || mode == "replace";
+  const bool update = mode == "update", clear = mode == "clear";
+  const bool guarded = q.HasKey(L"expectedBindingId");
+  const bool cookie = q.HasKey(L"cookie");
   std::string prefix = "LK";
   bool write = false;
   if (init || state) {
+    Require(state || replace || update || clear || mode == "restore");
     for (auto field : q) {
       auto k = to_string(field.Key());
       if (k == "target" || k == "action") continue;
       Require(init);
+      if (k == "mode") continue;
+      if (k == "expectedBindingId" && (replace || update || clear)) continue;
+      Require(replace || update);
       if (k == "prefix" || k == "writable") continue;
       if (target == "tdx")
-        Require(k == "path");
+        Require(replace && k == "path");
+      else if (update)
+        Require(k == "rememberPassword" && !Flag(q, L"rememberPassword"));
       else if (cookie)
         Require(k == "cookie");
       else
         Require(k == "username" || k == "password" || k == "rememberPassword");
     }
+    if (update)
+      Require(q.HasKey(L"prefix") || q.HasKey(L"writable") ||
+              q.HasKey(L"rememberPassword"));
     if (q.HasKey(L"prefix")) prefix = Field(q, L"prefix");
     Require(ValidSectorName(prefix));
     write = Flag(q, L"writable");
@@ -182,24 +221,20 @@ JsonObject Run(JsonObject q, const std::function<std::wstring()>& linked) {
   if (target == "ths") {
     ths::Store store;
     auto& r = store.record;
-    if (init) {
-      store.Initialize(q, prefix, write, Flag(q, L"rememberPassword"));
-      auto result = State(target, true);
-      Put(result, L"bindingId", r.binding);
-      return result;
-    }
-    if (state) {
-      if (r.ticket.user.empty() || r.blocked) return State(target, false);
-      try {
-        ThsProvider(ths::ManagedCall(store))->List();
-        return State(target, true);
-      } catch (const Error& e) {
-        std::string reason = e.what();
-        if (reason == "ths_login_required" ||
-            reason == "ths_interaction_required")
-          return State(target, false);
-        throw;
-      }
+    if (init || state) {
+      if (guarded || update || clear) store.CheckBinding(q);
+      if (replace)
+        store.Initialize(q, prefix, write, Flag(q, L"rememberPassword"));
+      if (update)
+        store.Update(q.HasKey(L"prefix") ? prefix : r.prefix,
+                     q.HasKey(L"writable") ? write : r.writable,
+                     q.HasKey(L"rememberPassword"));
+      if (clear) store.Clear();
+      auto status = replace ? std::string("ready") : ThsStatus(store);
+      auto out = State(target, status, r.binding, r.prefix, r.writable);
+      if (!r.method.empty()) Put(out, L"authMethod", r.method);
+      SetFlag(out, L"passwordSaved", !r.password.empty());
+      return out;
     }
     Require(!r.ticket.user.empty(), "ths_login_required");
     store.CheckBinding(q);
@@ -209,32 +244,78 @@ JsonObject Run(JsonObject q, const std::function<std::wstring()>& linked) {
       Put(result, L"bindingId", r.binding);
     return result;
   }
+
   SectorFile file("tdx");
-  JsonObject settings;
-  if (init) {
-    Put(settings, L"path", Field(q, L"path"));
-    Put(settings, L"prefix", prefix);
-    settings.SetNamedValue(L"writable", JsonValue::CreateBooleanValue(write));
-  } else if (auto saved = file.Read()) {
-    settings = saved;
-    prefix = Field(settings, L"prefix");
-    write = Flag(settings, L"writable");
-  }
+  auto saved = file.Read();
+  const bool cleared = saved && Flag(saved, L"cleared");
+  auto settings = saved && !cleared ? saved : JsonObject{};
+  auto binding = Field(settings, L"binding");
   auto path = Field(settings, L"path");
+  const auto oldPrefix = saved && !cleared ? Field(settings, L"prefix") : "LK";
+  const bool oldWrite = Flag(settings, L"writable");
+  if (!replace) {
+    if (!update || !q.HasKey(L"prefix")) prefix = oldPrefix;
+    if (!update || !q.HasKey(L"writable")) write = oldWrite;
+  }
+
+  // Bind follow mode to the directory actually selected for this request.
+  const auto current = path.empty() && !cleared && linked ? linked() : L"";
+  auto effective = path.empty() ? to_string(current) : path;
+  bool changed = !binding.empty() && Field(settings, L"home") != effective;
+  if (guarded || update || clear) {
+    auto expected = Field(q, L"expectedBindingId");
+    Require(!expected.empty(), "tdx_binding_required");
+    Require(!changed && expected == binding, "tdx_binding_changed");
+    q.Remove(L"expectedBindingId");
+  }
+  if (clear) {
+    JsonObject empty;
+    SetFlag(empty, L"cleared", true);
+    file.Write(empty);
+    auto out = State(target, "unconfigured", "", "LK", false);
+    SetFlag(out, L"explicitDirectory", false);
+    return out;
+  }
+  if (replace) {
+    Require(legacy || q.HasKey(L"path"));
+    auto next = Field(q, L"path");
+    changed = changed || path != next;
+    if (next.empty() && (!path.empty() || cleared))
+      effective = linked ? to_string(linked()) : "";
+    else if (!next.empty())
+      effective = next;
+    path = next;
+  }
+  const bool configured = replace || (saved && !cleared) || !effective.empty();
   std::unique_ptr<Provider> provider;
   try {
-    auto home = TdxHome(path, linked);
+    auto home = TdxHome(effective);
     if (!home.empty())
       provider = TdxFileProvider((home / L"T0002" / L"blocknew").wstring());
     if ((init || state) && provider) provider->List();
   } catch (const Error&) {
-    if (!state && !(init && path.empty())) throw;
+    if ((!init && !state) || (replace && !path.empty())) throw;
     provider.reset();
   }
-  if (init) file.Write(settings);
-  if (init || state) return State(target, bool(provider));
+  if (configured && (binding.empty() || changed || oldPrefix != prefix ||
+                     oldWrite != write)) {
+    binding = ths::NewId();
+    Put(settings, L"binding", binding);
+    Put(settings, L"home", effective);
+    Put(settings, L"path", path);
+    Put(settings, L"prefix", prefix);
+    SetFlag(settings, L"writable", write);
+    file.Write(settings);
+  }
+  if (init || state) {
+    auto out = State(target, provider ? "ready" : configured ? "unavailable" : "unconfigured",
+                     binding, prefix, write);
+    SetFlag(out, L"explicitDirectory", !path.empty());
+    return out;
+  }
   Require(bool(provider), "tdx_unavailable");
   auto result = Execute(*provider, q, prefix, write);
+  if (action == "list" || action == "get") Put(result, L"bindingId", binding);
   Put(result, L"verificationScope", "disk");
   if (!result.HasKey(L"warning") &&
       (result.GetNamedBoolean(L"created", false) || action == "rename" ||

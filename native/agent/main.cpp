@@ -21,14 +21,20 @@
 #include "sectors.h"
 
 #ifndef ONCLAW_TDX_THS_VERSION
-#define ONCLAW_TDX_THS_VERSION "0.2.6"
+#define ONCLAW_TDX_THS_VERSION "0.2.7"
 #endif
 
 namespace {
+#ifdef ONCLAW_TEST_SESSION_ROOT
+constexpr wchar_t kWindowClass[] = L"OnclawSectorFixtureWindow";
+constexpr wchar_t kMutexName[] = L"Local\\OnclawSectorFixture";
+constexpr unsigned short kPort = 17655;
+#else
 constexpr wchar_t kWindowClass[] = L"OnclawTdxThsAgentWindow";
 constexpr wchar_t kMutexName[] = L"Local\\OnclawTdxThsAgent";
-constexpr wchar_t kProtocol[] = L"onclaw-tdx-ths";
 constexpr unsigned short kPort = 17654;
+#endif
+constexpr wchar_t kProtocol[] = L"onclaw-tdx-ths";
 constexpr int kMaxRequestBytes = 32768;
 constexpr std::uint32_t kClientIoTimeoutMs = 1000;
 constexpr UINT kActivateMessage = WM_APP + 1;
@@ -273,6 +279,10 @@ std::string Handle(const Request& request) {
                         "\",\"writableTargets\":[\"tdx\",\"ths\"],\"writeAuthorized\":true}",
                     request.origin);
   }
+#ifdef ONCLAW_TEST_SESSION_ROOT
+  // The HTTP fixture must never acquire desktop linkage resources.
+  return Response(404, "{}", request.origin);
+#endif
   if (request.method == "GET" && request.path == "/v1/state")
     return Response(200, StateJson(), request.origin);
   if (request.method == "POST" && request.path == "/v1/initialize") {

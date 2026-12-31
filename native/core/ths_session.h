@@ -44,6 +44,7 @@ Ticket Exchange(const std::string&, const std::string&, Deadline,
 Ticket ImportCookie(const std::string&, Deadline, const Request& = Send);
 struct Record {
   bool writable = false, blocked = false;
+  std::string method;
   std::string binding, prefix = "LK", account, password;
   Ticket ticket;
   std::int64_t retryAt = 0;
@@ -58,11 +59,13 @@ class Store {
   Record record;
   explicit Store(std::filesystem::path root = {});
   void Save();
+  void Clear();
+  void Update(const std::string& prefix, bool writable, bool forget);
   void Initialize(JsonObject q, const std::string& prefix, bool writable,
                   bool remember, const Request& send = Send);
   void Install(Ticket value, const std::string& account,
                const std::string& password, const std::string& prefix = "LK",
-               bool writable = false);
+               bool writable = false, const std::string& method = "cookie");
   void CheckBinding(JsonObject request) const;
   void Renew(Deadline deadline, const Request& send);
 };

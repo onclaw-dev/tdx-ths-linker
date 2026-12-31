@@ -66,15 +66,16 @@ export function createAgentClient(options: AgentClientOptions = {}): OnclawClien
       body: JSON.stringify({ target, code, clientId, requestId: `request-${identifier()}` }),
     });
 
-  let thsBinding: string | undefined;
+  const bindings: Partial<Record<LinkerTarget, string>> = {};
   const sector = async <T>(action: string, fields: {target: LinkerTarget; expectedBindingId?: string}): Promise<T> => {
     const binds = action === "initialize" || action === "list" || action === "get";
     const mutation = !binds && action !== "authState";
-    const binding = fields.target === "ths" && mutation ? fields.expectedBindingId ?? thsBinding : undefined;
+    const binding = mutation ? fields.expectedBindingId ?? bindings[fields.target] :
+      action === "initialize" ? fields.expectedBindingId : undefined;
     const result = await call<T & { bindingId?: string }>("/v1/sector", {
       method: "POST", redirect: "error", body: JSON.stringify({ ...fields, action, expectedBindingId: binding }),
     });
-    if (fields.target === "ths" && binds) thsBinding = result.bindingId;
+    if (binds) bindings[fields.target] = result.bindingId;
     return result;
   };
 

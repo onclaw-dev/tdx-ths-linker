@@ -19,6 +19,6 @@ const exitCode = await runCli(process.argv.slice(2), {
     await ensureAgent();
     return createAgentClient({ clientId: `cli-${process.pid}` });
   },
-  version: "0.2.6",
+  version: "0.2.7",
 });
 process.exitCode = exitCode;

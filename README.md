@@ -2,11 +2,7 @@
 
 在 Windows x64 上读取通达信和同花顺当前显示的代码，或从网页、脚本和命令行切换到指定证券。项目不提供行情、证券推荐或交易功能。
 
-版本<=0.2.4存在设计bug,稳定性不足
-
-版本0.2.5重构设计，简化协议，引入tdx、ths自定义板块的能力。
-
-版本0.2.6优化板块的认证逻辑
+0.2.4 及更早版本存在稳定性问题。0.2.5 简化了联动协议并引入自定义板块，0.2.6 增加了独立的板块认证。**0.2.7** 支持恢复连接、变更配置和清除认证，请同步升级 Agent 和 SDK。
 
 ![通达信与同花顺联动预览](https://raw.githubusercontent.com/onclaw-dev/tdx-ths-linker/main/imgs/preview6.png)
 
@@ -32,8 +28,8 @@ TDX / THS Linker 是开源、免费的本地工具，不提供行情数据、证
 | `POST /v1/initialize` | 启动桌面联动 | `licenseAccepted` | `ok`、`licenseState`、`runtimeHealth`、`message` |
 | `GET /v1/state` | 读取两端当前证券 | 无 | `tdx`、`ths`、`stale`、运行状态 |
 | `POST /v1/set-code` | 切换指定客户端的证券 | `target`、`code`、`clientId`、`requestId` | `accepted`、`status`、请求标识 |
-| `POST /v1/sector` · `initialize` | 配置板块访问 | `target`、[同花顺凭据](#同花顺)或[通达信目录](#通达信)，可选 `prefix`、`writable` | `authenticated`，同花顺另有 `bindingId` |
-| `POST /v1/sector` · `authState` | 查询板块认证状态 | `target` | `target`、`authenticated` |
+| `POST /v1/sector` · `initialize` | 配置或恢复板块访问 | `target`、`mode`，按模式提供凭据、目录、权限或绑定 | 与 `authState` 相同 |
+| `POST /v1/sector` · `authState` | 检测板块访问能力 | `target` | `configured`、`authenticated`、`status`、范围和绑定摘要 |
 | `POST /v1/sector` · `list` | 列出可访问的板块 | `target` | `sectors`，每项含 `id`、`name` |
 | `POST /v1/sector` · `get` | 读取板块成员 | `target`、`id` 或 `name` | `id`、`name`、`codes` |
 | `POST /v1/sector` · `create` | 新建空板块 | `target`、`name` | `id`、`created`、`verified` |
@@ -48,7 +44,7 @@ TDX / THS Linker 是开源、免费的本地工具，不提供行情数据、证
 ```http
 GET http://127.0.0.1:17654/v1/health
 
-{"ok":true,"protocolVersion":1,"agentVersion":"0.2.6","writableTargets":["tdx","ths"],"writeAuthorized":true}
+{"ok":true,"protocolVersion":1,"agentVersion":"0.2.7","writableTargets":["tdx","ths"],"writeAuthorized":true}
 ```
 
 ## 联动
@@ -91,63 +87,156 @@ POST http://127.0.0.1:17654/v1/set-code
 
 ## 板块
 
-只使用板块功能时，无需初始化桌面联动。**已发布的 0.2.6 不含板块认证接口**，请使用包含以下接口的配套 Agent 和 SDK。
+**首次配置用 `replace`，以后启动先调用 `authState`。** 同花顺和通达信独立配置，可以只接入一端。只使用板块功能时，无需启动桌面联动。
 
-所有板块请求都发往 `POST http://127.0.0.1:17654/v1/sector`，用 JSON 字段 `action` 选择操作。两端独立保存配置，每次初始化都可传入以下参数。
+板块请求统一发往 `POST http://127.0.0.1:17654/v1/sector`。以下 JSON 示例为请求体，`http` 示例在空行后附有响应。
 
-| 参数 | 类型 | 默认值 | 作用 |
-|---|---|---|---|
-| `prefix` | string | `"LK"` | 只允许访问名称以该非空前缀开头的板块，按 ID 操作也受限 |
-| `writable` | boolean | `false` | 设为 `true` 才能创建、修改或删除范围内的板块 |
+### 认证与连接
 
-**权限由本机调用方共享。** Agent 不按 Host 或 Origin 授权，任何能访问它的网页或程序都可重新初始化和修改权限。请只在可信页面输入凭据，按需开启写入。
+| 我要做什么 | `action` | `mode` |
+|---|---|---|
+| [首次登录或设置目录](#首次配置)、[更换账号或目录](#变更认证和权限) | `initialize` | `replace` |
+| [重启后检查能否继续使用](#再次启动) | `authState` | 省略 |
+| 主动重新连接，保留原配置 | `initialize` | `restore` |
+| [改前缀、改写权限或取消保存密码](#变更认证和权限) | `initialize` | `update` |
+| [清除一端的本地认证和配置](#清除认证) | `initialize` | `clear` |
 
-### 同花顺
+#### 首次配置
 
-**账号密码初始化**。登录成功后 Agent 在本机加密保存 Cookie。仅 `rememberPassword: true` 保存账号密码，用于 Cookie 失效后自动续登。
+Agent 使用 Windows DPAPI 将会话和配置按当前用户加密保存到 `%LOCALAPPDATA%\OnclawTdxThsData\{tdx,ths}\session.bin`。应用无需另存凭据或路径。板块和成员仍从各自的数据源读取。
+
+**同花顺**可选以下任一方式。即使不保存密码，重启后也能继续使用有效的 Cookie。
+
+| 登录方式 | 本机保存 | Cookie 失效后 |
+|---|---|---|
+| 账号密码，默认 `rememberPassword: false` | Cookie | 重新登录 |
+| 账号密码，`rememberPassword: true` | Cookie 和账号密码 | 读取时尝试自动续登 |
+| 直接提交含 `userid` 的 Cookie | 新 Cookie，清除旧账号密码 | 提交新 Cookie 或重新登录 |
+
+```json
+{
+  "target": "ths",
+  "action": "initialize",
+  "mode": "replace",
+  "username": "<账号>",
+  "password": "<密码>",
+  "rememberPassword": false
+}
+```
+
+```json
+{"target":"ths","action":"initialize","mode":"replace","cookie":"userid=<用户ID>; <其他会话字段>"}
+```
+
+**通达信**需要指定包含 `T0002\blocknew` 的安装根目录。指定目录后，即使没有开启桌面联动，也能读取本地板块。
 
 ```http
 POST http://127.0.0.1:17654/v1/sector
-{"target":"ths","action":"initialize","username":"<账号>","password":"<密码>","rememberPassword":false,"prefix":"LK","writable":true}
+{"target":"tdx","action":"initialize","mode":"replace","path":"D:\\new_tdx"}
 
-{"target":"ths","authenticated":true,"bindingId":"<当前绑定>"}
+{
+  "target":"tdx","configured":true,"authenticated":true,"status":"ready",
+  "explicitDirectory":true,"prefix":"LK","writable":false,"bindingId":"<当前绑定>"
+}
 ```
 
-**Cookie 初始化**。已有 Cookie 时可直接传入包含 `userid` 的请求头值。验证成功后清除旧账号密码。
+显式 `replace` 必须传 `path`。传 `""` 会改为跟随当前桌面联动目录，未连接时返回 `unavailable`。指定的非空目录验证失败会返回错误，保留原配置。
 
-```http
-POST http://127.0.0.1:17654/v1/sector
-{"target":"ths","action":"initialize","cookie":"userid=<用户ID>; <其他会话字段>"}
+两端默认只读，只能访问名称以 `LK` 开头的板块。首次配置时可传 `prefix` 指定非空前缀，传 `writable: true` 开启写入。按 ID 访问时也受前缀限制。
 
-{"target":"ths","authenticated":true,"bindingId":"<当前绑定>"}
-```
+#### 再次启动
 
-同花顺的 `initialize`、`list` 和 `get` 返回 `bindingId`。直接用 HTTP 写入时，将它作为 `expectedBindingId` 传回。同一 SDK 实例会自动携带绑定。切换账号或权限后，先重新核对写入目标。
-
-### 通达信
-
-**设置安装目录**。传入包含 `T0002\blocknew` 的安装根目录。省略 `path` 或传 `""` 会清除指定目录并跟随当前联动地址。两者都不可用时返回 `authenticated: false`。
-
-```http
-POST http://127.0.0.1:17654/v1/sector
-{"target":"tdx","action":"initialize","path":"D:\\new_tdx","prefix":"LK","writable":true}
-
-{"target":"tdx","authenticated":true}
-```
-
-`verificationScope: "disk"` 表示已核对磁盘文件。新建、改名或删除后，桌面可能需要重启才会刷新。通达信文件只保存沪、深、京市场和代码，精确回迁时需另行核对同花顺细分市场标识。
-
-### 通用操作
-
-以下示例使用同一个板块接口，每组依次列出请求体和响应。按名称或 ID 定位时二选一，重名时使用 ID。
-
-**查询认证状态**
+应用、Agent 或 Windows 重启后，依次查询需要的目标。每一端只要 `authenticated` 为 `true`，就可以调用 `list` 和 `get`。无需重新提交凭据或目录。
 
 ```http
 {"target":"ths","action":"authState"}
 
-{"target":"ths","authenticated":true}
+{
+  "target":"ths","configured":true,"authenticated":true,"status":"ready",
+  "authMethod":"password","passwordSaved":false,
+  "prefix":"LK","writable":false,"bindingId":"<当前绑定>"
+}
 ```
+
+```python
+from tdx_ths_linker import Client
+
+with Client() as client:
+    for target in ("tdx", "ths"):
+        state = client.get_sector_auth_state(target)
+        if state["authenticated"]:
+            print(target, client.list_sectors(target)["sectors"])
+        else:
+            print(target, state.get("status", "unknown"))
+```
+
+用户点击「重新连接」时也可用 `restore`，检测结果与 `authState` 相同。
+
+```json
+{"target":"tdx","action":"initialize","mode":"restore"}
+```
+
+**不要用省略 `mode` 的 `initialize` 恢复连接。** 为兼容旧调用，省略 `mode` 会按替换处理，通达信省略 `path` 还会清除原指定目录。旧 Agent 缺少字段时，按未知状态处理并升级配套组件。
+
+#### 变更认证和权限
+
+先从该端 `authState` 结果中取得 `bindingId`，将它填入下例的 `expectedBindingId`。`update` 和 `clear` 必须提供当前绑定，更换认证时也建议提供。
+
+**换账号、Cookie 或安装目录**时，按首次配置的格式提交新值。验证失败保留原配置。`replace` 会将省略的前缀、写权限和保存密码选项恢复为默认值，需要保留的设置请一并传入。
+
+```json
+{
+  "target": "ths", "action": "initialize", "mode": "replace",
+  "expectedBindingId": "<当前绑定>",
+  "username": "<新账号>", "password": "<新密码>",
+  "rememberPassword": true, "prefix": "LK", "writable": false
+}
+```
+
+**只改前缀或写权限**时，用 `update` 只传需要修改的字段。下面的请求保留通达信原安装目录。
+
+```json
+{"target":"tdx","action":"initialize","mode":"update","expectedBindingId":"<当前绑定>","prefix":"AI","writable":true}
+```
+
+**取消保存密码**会删除保存的账号密码，保留当前 Cookie。重新开启自动续登需要用 `replace` 提交账号密码并设置 `rememberPassword: true`。
+
+```json
+{"target":"ths","action":"initialize","mode":"update","expectedBindingId":"<当前绑定>","rememberPassword":false}
+```
+
+#### 清除认证
+
+`initialize` 的 `clear` 只清除指定端的本地会话和配置，保留实际板块及成员。通达信清除后也会停止跟随桌面联动目录。
+
+```json
+{"target":"ths","action":"initialize","mode":"clear","expectedBindingId":"<当前绑定>"}
+```
+
+#### 认证状态
+
+`initialize` 和 `authState` 返回相同结构。`configured` 表示已有配置，`authenticated` 表示当前可以访问。已保存配置的目标也可能暂时不可用。
+
+| `status` | 含义 | 建议处理 |
+|---|---|---|
+| `unconfigured` | 尚未配置 | 首次登录或设置目录 |
+| `ready` | 可以访问 | 读取板块，按 `writable` 判断能否写入 |
+| `login_required` | 会话失效 | 重新登录或提交新 Cookie |
+| `interaction_required` | 需要人工处理 | 请用户检查账号并重新认证 |
+| `unavailable` | 目录、网络或续登暂不可用 | 保留已展示的数据，暂停写入，稍后重试 |
+
+同花顺的 `authMethod` 表示登录方式，旧记录无法确定时省略。`passwordSaved` 表示是否保存了续登凭据。通达信的 `explicitDirectory` 表示是否指定了安装目录。接口不返回登录名、密码、Cookie 或完整路径。
+
+#### 接入注意事项
+
+- **共享配置**　Agent 不按 Host 或 Origin 授权。任何能访问它的网页或程序都能修改配置和权限。请只在可信页面输入凭据，按需开启写入。
+- **防止写错目标**　同步时保留 `list` 或 `get` 返回的 `bindingId`，写入时作为 `expectedBindingId` 传回。同花顺必填，通达信兼容未传绑定的旧调用。账号、目录、前缀或写权限变化后，重新核对关联并生成同步计划。
+- **SDK 和 CLI**　Node/Web 使用 `getSectorAuthState` 和 `initializeSector`，Python 使用 `get_sector_auth_state` 和 `initialize_sector`，参数名对应 `expected_binding_id` 和 `remember_password`。SDK 按目标缓存 `initialize`、`list` 和 `get` 返回的绑定，查询状态不会更改缓存。两种 CLI 的 `sector initialize --target ths` 都从标准输入读取 JSON，省略 `action` 和 `target`。
+- **重试**　同花顺自动续登尝试至少间隔 15 分钟。续登遇到网络错误后，可在等待期结束后再次读取。收到 `sector_busy` 时等待当前请求完成，再有限重试，写入结果不明时先回读。
+
+### 板块操作
+
+以下写入示例假设对应端已开启 `writable`。按名称或 ID 定位时二选一，重名时使用 ID。**`action: "update"` 修改板块成员，其中 `mode: "clear"` 会清空该板块的全部成员。** 清除本地认证请使用 [`action: "initialize"`](#清除认证)。
 
 **列出板块**
 
@@ -188,6 +277,8 @@ POST http://127.0.0.1:17654/v1/sector
 - 按名称 `add` 或 `replace` 时可传 `createIfMissing: true`。支持沪深京 A 股、沪深可转债和 `588`、`589` 开头的沪市 ETF。
 - 批量写入可能部分完成。`verified: false` 时检查 `failed`，超时后先回读再决定是否重试。
 
+通达信返回 `verificationScope: "disk"` 表示已核对磁盘文件。新建、改名或删除后，桌面可能需要重启才会刷新。文件只保存沪、深、京市场和代码，回迁时需另行核对同花顺细分市场标识。
+
 **重命名板块**（仅通达信）
 
 ```http
@@ -204,7 +295,7 @@ POST http://127.0.0.1:17654/v1/sector
 {"target":"tdx","id":"LK1000","name":"LK跟踪","created":false,"verified":true,"verificationScope":"disk","warning":"tdx_catalog_reload_unverified"}
 ```
 
-板块请求被拒绝时返回 HTTP 400，例如 `{"error":"sector_read_only"}`。遇到 `sector_busy` 时等待当前请求完成。
+板块请求被拒绝时返回 HTTP 400，例如 `{"error":"sector_read_only"}`。
 
 # 安装
 
@@ -305,7 +396,7 @@ Start-Process .\linker-setup.exe -Wait
 <button id="connect">连接并读取状态</button>
 <pre id="output"></pre>
 <script type="module">
-  import { createWebLinker } from "https://cdn.jsdelivr.net/npm/tdx-ths-linker@0.2.6/dist/index.mjs";
+  import { createWebLinker } from "https://cdn.jsdelivr.net/npm/tdx-ths-linker@0.2.7/dist/index.mjs";
 
   const web = createWebLinker();
   const output = document.querySelector("#output");

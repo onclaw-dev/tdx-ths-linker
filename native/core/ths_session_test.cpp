@@ -98,6 +98,15 @@ int wmain(int argc, wchar_t** argv) try {
   }
   {
     Store store(root);
+    Require(store.record.method == "password");
+    auto before = store.record.binding;
+    store.Update("QA", true, true);
+    Require(before == store.record.binding);
+  }
+  {
+    Store store(root);
+    Require(store.record.password.empty() && store.record.account.empty() &&
+            store.record.ticket.cookie == "userid=123" && store.record.writable);
     auto cookie = JsonObject::Parse(LR"({"cookie":"userid=123"})");
     auto prior = store.record.binding;
     store.Initialize(cookie, "QA", false, false, fixture);
@@ -108,7 +117,7 @@ int wmain(int argc, wchar_t** argv) try {
   }
   {
     Store loaded(root);
-    Require(loaded.record.prefix == "DEV" && !loaded.record.writable);
+    Require(loaded.record.method == "cookie" && loaded.record.prefix == "DEV" && !loaded.record.writable);
     Require(loaded.record.password.empty() && loaded.record.account.empty());
   }
   auto ticket = ParseCookies({"userid=123; Path=/; Domain=.10jqka.com.cn",
@@ -151,7 +160,7 @@ int wmain(int argc, wchar_t** argv) try {
       return fixture(h, url, body, cookie, deadline);
     });
     Require(Successful(expired(GroupQuery, "")) && queries == 3 && step == 6);
-    Reject([&] { store.Renew(123, fixture); }, "ths_interaction_required");
+    Reject([&] { store.Renew(123, fixture); }, "ths_retry_later");
     Require(step == 6 && r.binding == binding);
     store.Install(ticket, "", "");
     Require(r.binding != binding);
@@ -204,6 +213,32 @@ int wmain(int argc, wchar_t** argv) try {
     store.Install(ticket, "", "");
     Reject([&] { ImportCookie("userid=123; userid=456", 123, check); },
            "invalid_sector_request");
+  }
+  {
+    Store store(root);
+    store.Install(ticket, "123456", "sentinel-password");
+    Reject([&] {
+      store.Renew(123, [](Host, auto&, auto&, auto&, Deadline) -> Reply {
+        throw Error("ths_network_error");
+      });
+    }, "ths_network_error");
+  }
+  {
+    Store store(root);
+    Require(!store.record.blocked && !store.record.password.empty());
+    Reject([&] { store.Renew(123, fixture); }, "ths_retry_later");
+    store.record.retryAt = 0;
+    step = 0;
+    Require(Successful(ManagedCall(store, fixture)(GroupQuery, "")));
+    auto old = store.record.binding;
+    store.Update("QA", true, false);
+    Require(old != store.record.binding && !store.record.password.empty());
+    store.Clear();
+  }
+  {
+    Store store(root);
+    Require(store.record.binding.empty() && store.record.ticket.cookie.empty() &&
+            store.record.password.empty() && !store.record.writable);
   }
   std::string future = R"({"schema":1000})";
   DATA_BLOB clear{(DWORD)future.size(), (BYTE*)future.data()}, encoded{};

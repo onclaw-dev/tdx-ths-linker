@@ -157,7 +157,36 @@ void TestTdxFiles() {
       fs::rename(root, base / "offline");
       result = Dispatch(R"({"action":"list","target":"tdx"})", status);
       Require(status == 400 && result == R"({"error":"tdx_unsafe_directory"})");
+      auto inspect = [&](const std::string& body) {
+        return JsonObject::Parse(to_hstring(Dispatch(body, status)));
+      };
+      auto offline = inspect(query);
+      Require(Field(offline, L"status") == "unavailable" &&
+              offline.GetNamedBoolean(L"configured"));
       fs::rename(base / "offline", root);
+      auto restored = inspect(R"({"action":"initialize","target":"tdx","mode":"restore"})");
+      auto original = Field(state, L"bindingId");
+      Require(!original.empty() && Field(restored, L"bindingId") == original &&
+              restored.GetNamedBoolean(L"writable") && !restored.HasKey(L"path"));
+      auto bad = inspect(R"({"action":"initialize","target":"tdx","mode":"replace","path":"relative"})");
+      Require(Field(bad, L"error") == "tdx_home_invalid" &&
+              Field(inspect(query), L"bindingId") == original);
+      auto change = JsonObject::Parse(
+          LR"({"action":"initialize","target":"tdx","mode":"update","prefix":"QA"})");
+      Put(change, L"expectedBindingId", original);
+      auto updated = inspect(to_string(change.Stringify()));
+      Require(updated.GetNamedBoolean(L"writable") && Field(updated, L"prefix") == "QA" &&
+              Field(updated, L"bindingId") != original);
+      Require(Field(inspect(to_string(change.Stringify())), L"error") == "tdx_binding_changed");
+      auto stale = JsonObject::Parse(LR"({"target":"tdx","action":"create","name":"QA1"})");
+      Put(stale, L"expectedBindingId", original);
+      Require(Field(inspect(to_string(stale.Stringify())), L"error") == "tdx_binding_changed");
+      change.Remove(L"prefix");
+      Put(change, L"mode", "clear");
+      Put(change, L"expectedBindingId", Field(updated, L"bindingId"));
+      auto cleared = inspect(to_string(change.Stringify()));
+      Require(Field(cleared, L"status") == "unconfigured" && !authenticated(linked) &&
+              !cleared.GetNamedBoolean(L"configured") && fs::exists(index));
     }
   } catch (const std::exception& e) {
     std::cerr << e.what() << std::endl;

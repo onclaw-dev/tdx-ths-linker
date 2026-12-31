@@ -13,7 +13,7 @@ import time
 def request(body: str = "") -> dict:
     # The socket can close just before the worker future becomes ready.
     for _ in range(20):
-        conn = http.client.HTTPConnection("127.0.0.1", 17654, timeout=3)
+        conn = http.client.HTTPConnection("127.0.0.1", 17655, timeout=3)
         try:
             if body:
                 conn.request("POST", "/v1/sector", body, {"Content-Type": "application/json"})
@@ -35,7 +35,7 @@ def run(agent: str, home: Path) -> None:
     (home / "T0002" / "blocknew").mkdir(parents=True)
     user32 = ctypes.windll.user32
     user32.FindWindowW.restype = ctypes.c_void_p
-    window_class = "OnclawTdxThsAgentWindow"
+    window_class = "OnclawSectorFixtureWindow"
     if user32.FindWindowW(window_class, None):
         sys.exit(77)
 
@@ -59,9 +59,14 @@ def run(agent: str, home: Path) -> None:
                 raise AssertionError("Agent did not start")
 
             for target in ("tdx", "ths"):
-                assert request(json.dumps(dict(action="authState", target=target))) == dict(target=target, authenticated=False)
+                summary = request(json.dumps(dict(action="authState", target=target)))
+                assert summary["target"] == target and not summary["authenticated"]
+                assert not summary["writable"] and summary["prefix"] == "LK"
+                assert not {"account", "path", "password", "cookie"}.intersection(summary)
             init = dict(action="initialize", target="tdx", path=str(home))
-            assert request(json.dumps(init)) == dict(target="tdx", authenticated=True)
+            first = request(json.dumps(init))
+            assert first == dict(target="tdx", authenticated=True, configured=True, status="ready",
+                                 prefix="LK", writable=False, explicitDirectory=True, bindingId=first["bindingId"])
             assert request('{"target":"tdx","action":"authState"}')["authenticated"]
             denied = request('{"action":"create","target":"tdx","name":"LKtest"}')
             if denied != {"error": "sector_read_only"}:
@@ -83,7 +88,13 @@ def run(agent: str, home: Path) -> None:
             def tdx(action, **fields):
                 return request(json.dumps(dict(target="tdx", action=action, **fields)))
 
-            assert tdx("initialize", path=str(home), prefix="QA", writable=True)["authenticated"]
+            configured = tdx("initialize", mode="replace", path=str(home), prefix="QA", writable=True)
+            assert configured["authenticated"] and configured == tdx("initialize", mode="restore")
+            assert tdx("authState") == dict(target="tdx", authenticated=True, prefix="QA",
+                                           writable=True, explicitDirectory=True, configured=True,
+                                           status="ready", bindingId=configured["bindingId"])
+            assert request(json.dumps(dict(action="initialize", mode="update", target="ths", rememberPassword=False,
+                                           expectedBindingId="stale")))["error"] == "ths_binding_changed"
             created = tdx("create", name="QA1")
             assert created["verified"]
             assert tdx("create", name="LK1") == {"error": "invalid_sector_request"}

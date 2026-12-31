@@ -113,3 +113,41 @@ def test_sector_partial(monkeypatch, capsys):
     assert cli.run(["--json", "sector", "update", "--target", "ths", "--mode", "add",
                     "--name", "AI观察", "--codes", "000001,600000"]) == 4
     assert json.loads(capsys.readouterr().out)["error"]["details"]["failed"] == ["000001"]
+
+
+def test_forget_password(monkeypatch, capsys):
+    def forget(path, method, body):
+        assert body == {"action": "initialize", "mode": "update", "rememberPassword": False,
+                        "target": "ths", "expectedBindingId": "reviewed"}
+        return {"target": "ths", "passwordSaved": False}
+
+    transport = Transport()
+    transport.request = forget
+    monkeypatch.setattr(cli, "Client", lambda **kwargs: Client(_transport=transport))
+    monkeypatch.setattr(cli.sys, "stdin", io.StringIO(
+        '{"mode":"update","rememberPassword":false,"expectedBindingId":"reviewed"}'))
+    assert cli.run(["--json", "sector", "initialize", "--target", "ths"]) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["passwordSaved"] is False
+
+
+def test_restore_and_clear_bindings():
+    calls = []
+
+    class Sessions:
+        def request(self, path, method, body):
+            calls.append(body)
+            if body.get("mode") == "clear":
+                return {"status": "unconfigured"}
+            return {"bindingId": "other" if body["action"] == "authState" else body["target"]}
+
+    with Client(_transport=Sessions()) as client:
+        for target in ("tdx", "ths"):
+            client.initialize_sector(target, mode="restore")
+        client.get_sector_auth_state("tdx")
+        client.rename_sector("tdx", "LK1", id="1")
+        client.delete_sector("tdx", id="1", expected_binding_id="original")
+        client.initialize_sector("tdx", mode="clear", expected_binding_id="tdx")
+        client.create_sector("tdx", "LK1")
+        client.create_sector("ths", "LK1")
+    assert calls[0] == {"action": "initialize", "target": "tdx", "mode": "restore"}
+    assert [c.get("expectedBindingId") for c in calls[3:]] == ["tdx", "original", "tdx", None, "ths"]

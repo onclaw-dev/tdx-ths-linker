@@ -7,7 +7,7 @@ const html = await readFile(new URL("../examples/web-quickstart/index.html", imp
 const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
 
 test("quickstart uses a pinned npm ESM build and high-level APIs", () => {
-  assert.match(html, /cdn\.jsdelivr\.net\/npm\/tdx-ths-linker@0\.2\.6\/dist\/index\.mjs/);
+  assert.match(html, /cdn\.jsdelivr\.net\/npm\/tdx-ths-linker@0\.2\.7\/dist\/index\.mjs/);
   assert.match(html, /createWebLinker/);
   assert.match(html, /createStockLinkRuntime/);
   assert.ok(html.includes(`const INSTALLER_URL = "${installerUrl}";`));

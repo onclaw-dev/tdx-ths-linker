@@ -81,6 +81,7 @@ JsonObject Serialize(const Record& r) {
   JsonObject o;
   Number(o, L"schema", 1);
   Put(o, L"binding", r.binding);
+  Put(o, L"method", r.method);
   Put(o, L"prefix", r.prefix);
   Put(o, L"account", r.account);
   Put(o, L"password", r.password);
@@ -101,6 +102,8 @@ void Load(JsonObject o, Record& r) {
   r.prefix = Field(o, L"prefix");
   r.account = Field(o, L"account");
   r.password = Field(o, L"password");
+  r.method = Field(o, L"method");
+  if (r.method.empty() && !r.password.empty()) r.method = "password";
   r.ticket.user = Field(o, L"user");
   r.ticket.cookie = Field(o, L"cookie");
   r.ticket.expires = static_cast<int64_t>(o.GetNamedNumber(L"expires"));
@@ -192,9 +195,27 @@ void SectorFile::Write(JsonObject data) {
 }
 namespace ths {
 Store::Store(fs::path root) : file("ths", root) {
-  if (auto data = file.Read()) Load(data, record);
+  if (auto data = file.Read()) {
+    if (!data.GetNamedBoolean(L"cleared", false)) Load(data, record);
+  }
 }
 void Store::Save() { file.Write(Serialize(record)); }
+void Store::Clear() {
+  JsonObject empty;
+  empty.SetNamedValue(L"cleared", JsonValue::CreateBooleanValue(true));
+  file.Write(empty);
+  record.Forget();
+  Wipe(record.ticket.cookie);
+  record = Record{};
+}
+void Store::Update(const std::string& prefix, bool writable, bool forget) {
+  if (record.prefix != prefix || record.writable != writable)
+    record.binding = NewId();
+  record.prefix = prefix;
+  record.writable = writable;
+  if (forget) record.Forget();
+  Save();
+}
 void Store::Initialize(JsonObject q, const std::string& prefix, bool writable,
                        bool remember, const Request& send) {
   const auto deadline = GetTickCount64() + 90000;
@@ -205,13 +226,14 @@ void Store::Initialize(JsonObject q, const std::string& prefix, bool writable,
   auto ticket = cookie ? ImportCookie(Field(q, L"cookie"), deadline, send)
                        : Exchange(user, pass, deadline, send);
   Install(std::move(ticket), remember ? user : "", remember ? pass : "", prefix,
-          writable);
+          writable, cookie ? "cookie" : "password");
   Wipe(pass);
 }
 void Store::Install(Ticket value, const std::string& account,
                     const std::string& password, const std::string& prefix,
-                    bool writable) {
+                    bool writable, const std::string& method) {
   auto& r = record;
+  r.method = method;
   if (value.user != r.ticket.user || r.prefix != prefix ||
       r.writable != writable)
     r.binding = NewId();
@@ -246,13 +268,22 @@ void Store::Renew(Deadline deadline, const Request& send) {
     }
     throw Error("ths_login_required");
   }
-  Require(time(nullptr) >= r.retryAt, "ths_interaction_required");
+  Require(time(nullptr) >= r.retryAt, "ths_retry_later");
   r.ticket.expires = 1;
   r.retryAt = time(nullptr) + 900;
-  r.blocked = true;
+  // Persist the cooldown before sending. A timeout or crash must be recoverable.
   Save();
-  auto candidate = Exchange(r.account, r.password, deadline, send);
-  Require(candidate.user == r.ticket.user, "ths_interaction_required");
+  Ticket candidate;
+  try {
+    candidate = Exchange(r.account, r.password, deadline, send);
+    Require(candidate.user == r.ticket.user, "ths_interaction_required");
+  } catch (const Error& e) {
+    if (std::string(e.what()) == "ths_interaction_required") {
+      r.blocked = true;
+      Save();
+    }
+    throw;
+  }
   Wipe(r.ticket.cookie);
   r.ticket = std::move(candidate);
   r.blocked = false;
